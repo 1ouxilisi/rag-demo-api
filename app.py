@@ -163,6 +163,8 @@ EMB_BATCH = 64
 # 0.33 是在 200 可答 + 40 超纲上标定的（在纲放行约 85%，超纲拦截约 82%）；
 # 配齐 LLM 后走双条件门控，这个阈值只在降级档生效。
 EX_COV_TH = _num("EX_COV_TH", CFG.get("ex_cov_th", 0.33))
+# 单条查询 embedding 的超时（秒）；超时就这一次退回纯 BM25，不让请求卡住。
+EMB_QUERY_TIMEOUT = _num("EMB_QUERY_TIMEOUT", 5, float)
 
 TOP_K = int(CFG.get("top_k", 5))
 W_BM25 = float(CFG.get("w_bm25", 0.45))
@@ -261,21 +263,22 @@ def _l2(v):
     return [x / n for x in v]
 
 
-def _embed_batch(texts):
+def _embed_batch(texts, timeout=60):
     data = _post_json(
         EMB_BASE + "/embeddings",
         {"model": EMB_MODEL, "input": texts},
         EMB_KEY,
+        timeout=timeout,
     )
     return [array.array("f", _l2(d["embedding"])) for d in data["data"]]
 
 
-def embed_texts(texts):
+def embed_texts(texts, timeout=60):
     """批量调远端 embedding，返回 L2 归一化后的 float32 数组。
     用 array('f') 而不是 list[float]：1024 维 × 8000 段从约 260MB 降到约 32MB。"""
     out = []
     for i in range(0, len(texts), EMB_BATCH):
-        out.extend(_embed_batch(texts[i:i + EMB_BATCH]))
+        out.extend(_embed_batch(texts[i:i + EMB_BATCH], timeout=timeout))
     return out
 
 
@@ -473,7 +476,9 @@ def _query_vec(q):
     if not dense_ok():
         return None
     try:
-        return embed_texts([q])[0]
+        # 单条查询单独设超时：机器被别的任务占满 GPU 时，宁可这一次退回纯 BM25，
+        # 也不要让整个请求跟着卡几十秒（建库时用默认 60 秒）。
+        return embed_texts([q], timeout=EMB_QUERY_TIMEOUT)[0]
     except Exception:
         return None  # 单次 embedding 抖动：本次请求降级纯 BM25
 
