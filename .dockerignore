@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+*.pyc
+__pycache__/
+.venv/
+server.log
+server.err
+server.*
+*.log
+CURRENT_URL.txt
+docs/*.png

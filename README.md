@@ -100,7 +100,13 @@ deploy-api/
 │  ├─ gate.json         # 原版阈值存档（运行阈值以实例配置/环境变量为准）
 │  └─ doc_vec.f32       # 向量缓存：首次编码后自动生成（约 31 MB），建议一并提交
 ├─ requirements.txt
+├─ Dockerfile           # 任意容器主机部署；PORT 可覆盖
+├─ Procfile             # Heroku 系平台
+├─ render.yaml          # Render Blueprint 一键部署
+├─ start-stack.ps1      # Windows 本机幂等拉起：服务 + 公网隧道，并写出当前地址
+├─ .github/workflows/ci.yml  # 推代码即跑：导入、/health、一次问答
 ├─ .env.example         # 环境变量样例（复制为 .env 或填到托管平台）
+├─ LICENSE              # MIT
 └─ .gitignore
 ```
 
@@ -137,9 +143,24 @@ $env:EMB_MODEL="BAAI/bge-m3"                   # 硅基流动没有 bge-small �
 - 缓存里有模型名，换了 `EMB_MODEL` 会自动失效并重新编码，不会拿错的向量硬算。
 - 向量预热默认在后台线程跑，端口先起来；`EMB_WARMUP=sync` 可改成启动时同步编码（评测更稳，但托管平台可能判部署超时）。
 
-## 部署到免费托管（以 Render 为例）
+## 部署
 
-> 注册、绑仓库、填密钥等操作由本人在平台完成；以下为步骤清单。
+三条路，按「有没有卡/域名」选：
+
+| 方式 | 需要什么 | 地址稳定性 |
+|---|---|---|
+| `start-stack.ps1` + Cloudflare quick tunnel | 无 | 临时，重启隧道换子域名 |
+| Render Blueprint（`render.yaml`） | 建服务前需**绑卡验证**（$1 预授权，不扣费） | 固定 |
+| 任意 Docker 主机（`Dockerfile`） | 一台能跑容器的机器 | 取决于机器 |
+
+```bash
+docker build -t rag-demo-api .
+docker run -p 8010:8010 -e PORT=8010 rag-demo-api
+```
+
+### Render 步骤
+
+> 注册、绑卡、绑仓库、填密钥等操作由本人在平台完成；以下为步骤清单。
 
 1. 把 `deploy-api` 目录推到一个 GitHub 仓库（**不要把密钥写进代码或 `.env` 提交**）。
 2. Render → New → Web Service → 连接该仓库。
@@ -163,7 +184,7 @@ $env:EMB_MODEL="BAAI/bge-m3"                   # 硅基流动没有 bge-small �
 | 方法 | 路径 | 入参 | 返回 |
 |---|---|---|---|
 | GET | `/health` | — | `{ok, instance, title, paragraphs, llm_configured, llm_ready, llm_status, llm_error, answer_mode, dense_*, top_k, bm25_th, dense_th, ex_cov_th, auth_required, rate_per_min}` |
-| GET | `/meta` | — | `{instance, title, subtitle, samples, refusal, paragraphs, llm}`（前端文案来源） |
+| GET | `/meta` | — | `{instance, title, subtitle, hero, examples, metrics, links, samples, refusal, paragraphs, llm}`（前端文案与首屏全部来源） |
 | POST | `/extract` | `{"text": "..."}` | `{entities, raw, mode, latency_s}` |
 | POST | `/ask` | `{"question": "..."}` | `{answer, citations, refused, mode, sources, latency_s}` |
 
