@@ -48,6 +48,9 @@
   .foot { margin-top:34px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; }
   .foot a { color:#8fb0ff; text-decoration:none; margin-right:14px; }
   .foot a:hover { text-decoration:underline; }
+  .stat { margin-top:10px; color:var(--muted); font-size:12.5px; }
+  .stat b { color:var(--text); font-weight:600; }
+  .stat a { color:#8fb0ff; text-decoration:none; }
   @media (max-width:520px) { .wrap { padding:26px 14px 60px; } h1 { font-size:19px; } }
 </style>
 </head>
@@ -84,6 +87,7 @@
 
   <div class="foot" id="foot">
     <div id="foot-links"></div>
+    <div class="stat" id="stat-line" hidden></div>
     <div style="margin-top:8px">内核与领域无关：换掉 <code>instances/&lt;name&gt;/corpus.jsonl</code> 就是另一个垂直问答产品，代码不动。</div>
   </div>
 </div>
@@ -136,6 +140,15 @@ fetch('/meta').then(r => r.json()).then(m => {
     document.getElementById('h-sub').textContent =
       (m.subtitle || '') + ' ｜ 当前未配置生成模型，问答为抽取式（直接返回语料原句）';
   }
+}).catch(() => {});
+
+// 运行数据：把“这个服务真的被用过”摆出来，而不是写在文案里
+fetch('/stats').then(r => r.json()).then(s => {
+  const el = document.getElementById('stat-line');
+  if (!el || !s.asks) return;
+  const pct = Math.round((s.refusal_rate || 0) * 100);
+  el.innerHTML = `运行至今回答 <b>${s.asks}</b> 问 · 拒答 <b>${s.refused}</b> 问（${pct}%）· 平均 <b>${s.avg_latency_s}s</b> · <a href="/stats">原始数据</a>`;
+  el.hidden = false;
 }).catch(() => {});
 
 const tabs = document.querySelectorAll('.tab');
