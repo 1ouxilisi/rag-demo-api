@@ -1,0 +1,751 @@
+# -*- coding: utf-8 -*-
+"""
+轻量 API 版 · 可部署的检索问答内核（多实例）
+
+同一个 app.py 跑多个垂直产品：换 instances/<name>/ 下的语料与 config.json 就是另一个实例。
+默认实例 portfolio 使用内置 rag/ 语料，行为与单实例版一致。
+
+- 检索：选配远端 embedding 的 BM25 + 向量混合检索；未配回退纯 BM25
+- 生成：远端 OpenAI 兼容 Chat Completions（LLM_BASE / LLM_KEY / LLM_MODEL）
+- 保留能力：引用溯源、超纲拒答、引用支撑校验
+- 对外服务：可选 API Key 鉴权、CORS、每 IP 限流
+
+环境变量：
+  INSTANCE    实例名，默认 portfolio（对应 instances/<name>/config.json）
+  LLM_BASE    例 https://api.siliconflow.cn/v1
+  LLM_KEY     API Key（不要提交进仓库）
+  LLM_MODEL   例 Qwen/Qwen2.5-7B-Instruct
+  EMB_BASE    可选，远端 embedding 基座，例 https://api.siliconflow.cn/v1
+  EMB_KEY     可选，embedding API Key
+  EMB_MODEL   可选，例 BAAI/bge-m3（硅基流动没有 bge-small 系列）
+  BM25_TH     覆盖实例配置的拒答门控 BM25 阈值
+  DENSE_TH    覆盖实例配置的向量相似度阈值
+  API_KEYS    逗号分隔；设置后 POST 接口需带 X-API-Key 或 Authorization: Bearer
+  RATE_PER_MIN 每 IP 每分钟请求上限，默认 30，设 0 关闭
+  CORS_ORIGINS 逗号分隔的允许来源，默认 *
+  EMB_WARMUP  sync|bg，向量预热方式，默认 bg（后台编码，端口先起来）
+  PORT        默认 8000
+"""
+import array
+import json
+import math
+import os
+import re
+import struct
+import threading
+import time
+import difflib
+import urllib.request
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_env_file(path):
+    """极简 .env 读取：KEY=VALUE 逐行，已存在的环境变量优先，不引入额外依赖。
+    形如 pk-xxxxxxxx 的占位符视为未填写，避免拿假 Key 去请求换回 401 噪声。"""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if not k or re.search(r"x{8,}", v, re.I):
+                continue
+            if k not in os.environ:
+                os.environ[k] = v
+
+
+_load_env_file(os.path.join(BASE, ".env"))
+
+# ---------------- 实例配置 ----------------
+# 一个实例 = 一份语料 + 一套文案/阈值/提示词。实例目录缺哪个文件就退回项目根目录，
+# 所以没建实例目录时行为和原来的单实例版完全一致。
+INSTANCE = (os.environ.get("INSTANCE") or "portfolio").strip()
+INST_DIR = os.path.join(BASE, "instances", INSTANCE)
+
+
+def _ask_sys(refusal):
+    return (
+        "你是检索问答助手。只能依据【资料】回答，答案必须是资料中的原句或短语。"
+        f"用 citations 给出依据的资料编号；资料里没有答案就写“{refusal}”。"
+        '只输出 JSON：{"answer": "...", "citations": [1]}'
+    )
+
+
+DEFAULT_CFG = {
+    "title": "Retrieval demo · RAG + extraction",
+    "subtitle": "BM25 + 向量混合检索 · 引用溯源 · 超纲拒答 ｜ 生成走 OpenAI 兼容远端模型 ｜ 纯 Python 后端，不携带模型权重",
+    "corpus": "rag/corpus.jsonl",
+    "questions": "rag/questions.jsonl",
+    "vec": "rag/doc_vec.f32",
+    "static": "static/index.html",
+    "top_k": 5,
+    "w_bm25": 0.45,
+    "w_dense": 0.55,
+    "bm25_th": 20.0,
+    "dense_th": 0.55,
+    "refusal": "未找到",
+    "samples": {},
+    "ask_sys": "",
+    "ner_sys": "",
+}
+
+NER_SYS = (
+    "你是信息抽取引擎。从用户给出的中文文本中抽取实体，只输出 JSON。"
+    "键必须是这些英文类别之一：name, position, company, government, organization, address, scene, movie, book, game；"
+    "值是文本中出现的实体原样字符串组成的数组；某一类没有实体就不要输出该键。"
+)
+
+
+def _load_cfg():
+    cfg = dict(DEFAULT_CFG)
+    p = os.path.join(INST_DIR, "config.json")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8-sig") as f:
+            cfg.update(json.load(f))
+    if not cfg.get("ask_sys"):
+        cfg["ask_sys"] = _ask_sys(cfg.get("refusal") or "未找到")
+    if not cfg.get("ner_sys"):
+        cfg["ner_sys"] = NER_SYS
+    return cfg
+
+
+CFG = _load_cfg()
+REFUSAL = str(CFG.get("refusal") or "未找到")
+
+
+def _path(rel):
+    """实例目录内有同名文件就用实例的，否则退回项目根目录。"""
+    if not rel:
+        return ""
+    if os.path.isabs(rel):
+        return rel
+    p = os.path.join(INST_DIR, rel)
+    return p if os.path.exists(p) else os.path.join(BASE, rel)
+
+
+def _num(name, default, cast=float):
+    v = os.environ.get(name, "").strip()
+    try:
+        return cast(v) if v else cast(default)
+    except ValueError:
+        return cast(default)
+
+
+LLM_BASE = os.environ.get("LLM_BASE", "").rstrip("/")
+LLM_KEY = os.environ.get("LLM_KEY", "")
+LLM_MODEL = os.environ.get("LLM_MODEL", "")
+BM25_TH = _num("BM25_TH", CFG["bm25_th"])
+
+# 可选：远端 OpenAI 兼容 embedding（/embeddings）。配齐后走 BM25 + 向量混合检索，
+# 并用向量相似度做超纲门控；未配齐则降级为纯 BM25（检索排序与拒答能力相应下降）。
+EMB_BASE = os.environ.get("EMB_BASE", "").rstrip("/")
+EMB_KEY = os.environ.get("EMB_KEY", "")
+EMB_MODEL = os.environ.get("EMB_MODEL", "")
+DENSE_TH = _num("DENSE_TH", CFG["dense_th"])
+EMB_BATCH = 64
+
+# 抽取式兜底单独的门控：最佳原句与问题的 IDF 加权覆盖率低于该值就拒答。
+# 0.33 是在 200 可答 + 40 超纲上标定的（在纲放行约 85%，超纲拦截约 82%）；
+# 配齐 LLM 后走双条件门控，这个阈值只在降级档生效。
+EX_COV_TH = _num("EX_COV_TH", CFG.get("ex_cov_th", 0.33))
+
+TOP_K = int(CFG.get("top_k", 5))
+W_BM25 = float(CFG.get("w_bm25", 0.45))
+W_DENSE = float(CFG.get("w_dense", 0.55))
+
+# 对外服务：鉴权 / 限流 / 跨域
+API_KEYS = {k.strip() for k in os.environ.get("API_KEYS", "").split(",") if k.strip()}
+RATE_PER_MIN = int(_num("RATE_PER_MIN", 30, int))
+CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"]
+
+app = FastAPI(title=str(CFG["title"]), description=str(CFG["subtitle"]), version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+_HITS = {}          # ip -> 最近一分钟的时间戳列表
+_HITS_LOCK = threading.Lock()
+
+
+def _client_ip(req):
+    fwd = req.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return req.client.host if req.client else "unknown"
+
+
+def _guard(req):
+    """鉴权（可选）+ 每 IP 每分钟限流，保护免费额度和 API 账单。"""
+    if API_KEYS:
+        tok = req.headers.get("x-api-key", "").strip()
+        if not tok:
+            auth = req.headers.get("authorization", "")
+            if auth.lower().startswith("bearer "):
+                tok = auth[7:].strip()
+        if tok not in API_KEYS:
+            raise HTTPException(status_code=401, detail="需要有效的 API Key")
+    if RATE_PER_MIN > 0:
+        ip = _client_ip(req)
+        now = time.time()
+        with _HITS_LOCK:
+            if len(_HITS) > 4096:      # 简单清理，避免长期运行无限增长
+                for k in [k for k, v in _HITS.items() if not v or now - v[-1] > 60]:
+                    _HITS.pop(k, None)
+            q = [t for t in _HITS.get(ip, []) if now - t < 60]
+            if len(q) >= RATE_PER_MIN:
+                raise HTTPException(status_code=429, detail=f"请求过于频繁，每分钟上限 {RATE_PER_MIN} 次")
+            q.append(now)
+            _HITS[ip] = q
+
+
+# ---------------- 语料与 BM25 索引 ----------------
+CORPUS_PATH = _path(CFG["corpus"])
+CHUNKS = [json.loads(l) for l in open(CORPUS_PATH, encoding="utf-8") if l.strip()]
+N = len(CHUNKS)
+
+
+def grams(t):
+    t = re.sub(r"\s+", "", t or "")
+    return list(t) + [t[i:i + 2] for i in range(len(t) - 1)]
+
+
+# 倒排索引：gram -> array('I')，每条把 (doc_id << 8 | tf) 打进一个整数。
+# 相比给每篇文档存一份 gram 列表（实测 351 MB），这套约 100 MB，且查询只碰命中的 gram。
+# tf 用 8 位存，超过 255 的按 255 截断（BM25 在该区间早已饱和）。
+POST = {}
+DLEN = [0] * N
+for _i, _c in enumerate(CHUNKS):
+    _g = grams(_c["text"])
+    DLEN[_i] = len(_g)
+    _cnt = {}
+    for _w in _g:
+        _cnt[_w] = _cnt.get(_w, 0) + 1
+    for _w, _f in _cnt.items():
+        POST.setdefault(_w, array.array("I")).append((_i << 8) | min(_f, 255))
+
+DF = {w: len(a) for w, a in POST.items()}
+AVG = sum(DLEN) / N
+
+
+def _post_json(url, payload, key, timeout=60):
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _l2(v):
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+def _embed_batch(texts):
+    data = _post_json(
+        EMB_BASE + "/embeddings",
+        {"model": EMB_MODEL, "input": texts},
+        EMB_KEY,
+    )
+    return [array.array("f", _l2(d["embedding"])) for d in data["data"]]
+
+
+def embed_texts(texts):
+    """批量调远端 embedding，返回 L2 归一化后的 float32 数组。
+    用 array('f') 而不是 list[float]：1024 维 × 8000 段从约 260MB 降到约 32MB。"""
+    out = []
+    for i in range(0, len(texts), EMB_BATCH):
+        out.extend(_embed_batch(texts[i:i + EMB_BATCH]))
+    return out
+
+
+DENSE_OK = bool(EMB_BASE and EMB_KEY and EMB_MODEL)
+
+# ---------------- 生成模型可用性自检 ----------------
+# 配了 key 不等于 key 能用（写成错的、额度用完、模型下线都会静默失败）。
+# 启动时探一次，失败就降级为抽取式；之后每隔 LLM_CHECK_SEC 秒后台重探，
+# 换好 key 不用重启服务，自动切回生成式。
+LLM_CHECK_SEC = int(_num("LLM_CHECK_SEC", 600, int))
+_LLM_OK = None          # None=未检测 / True=可用 / False=不可用
+_LLM_ERR = ""
+_LLM_CHECKED = 0.0
+
+
+def llm_configured():
+    return bool(LLM_BASE and LLM_KEY and LLM_MODEL)
+
+
+def _probe_llm():
+    global _LLM_OK, _LLM_ERR, _LLM_CHECKED
+    if not llm_configured():
+        _LLM_OK, _LLM_ERR, _LLM_CHECKED = False, "未配置", time.time()
+        return False
+    try:
+        data = _post_json(
+            LLM_BASE + "/chat/completions",
+            {"model": LLM_MODEL, "messages": [{"role": "user", "content": "ping"}],
+             "max_tokens": 1, "temperature": 0.0, "stream": False},
+            LLM_KEY, timeout=20,
+        )
+        _LLM_OK = bool(data.get("choices"))
+        _LLM_ERR = "" if _LLM_OK else "返回结构异常"
+    except Exception as exc:
+        _LLM_OK = False
+        _LLM_ERR = str(exc)[:160]
+    _LLM_CHECKED = time.time()
+    print(f"llm probe: ok={_LLM_OK} err={_LLM_ERR}", flush=True)
+    return _LLM_OK
+
+
+def llm_ready():
+    """供请求路径判断：已知不可用就别再花一次 20 秒超时。"""
+    if not llm_configured():
+        return False
+    if _LLM_OK is False and time.time() - _LLM_CHECKED > LLM_CHECK_SEC:
+        threading.Thread(target=_probe_llm, daemon=True).start()   # 到期后台重探
+    return _LLM_OK is not False
+
+
+def llm_status():
+    if not llm_configured():
+        return "off"
+    if _LLM_OK is None:
+        return "checking"
+    return "ready" if _LLM_OK else "invalid"
+
+
+threading.Thread(target=_probe_llm, daemon=True).start()
+DOC_VEC = None                 # 预热完成后由后台线程写入，此后只读
+VEC_DIM = 0
+_VEC_READY = threading.Event()
+_VEC_ERROR = ""
+_SUMPROD = hasattr(math, "sumprod")   # Python 3.12+ 的 C 实现点积，比生成器快数倍
+
+# 向量缓存：首次编码后落盘（约 32 MB），之后冷启动直接读文件，省掉 2–5 分钟远端编码。
+# 缓存放实例目录（不同实例语料不同，不能混用）。
+VEC_FILE = os.environ.get("VEC_FILE") or _path(CFG["vec"])
+
+
+def _save_vec(vecs, dim):
+    try:
+        tmp = VEC_FILE + ".tmp"
+        with open(tmp, "wb") as f:
+            m = EMB_MODEL.encode("utf-8")
+            f.write(struct.pack("<IIH", len(vecs), dim, len(m)))
+            f.write(m)
+            for a in vecs:
+                f.write(a.tobytes())
+        os.replace(tmp, VEC_FILE)
+        print(f"向量缓存已写入 {VEC_FILE}", flush=True)
+    except Exception as exc:  # 只读文件系统等：缓存失败不影响服务
+        print(f"[warn] 向量缓存写入失败：{exc}", flush=True)
+
+
+def _load_vec():
+    with open(VEC_FILE, "rb") as f:
+        n, dim, mlen = struct.unpack("<IIH", f.read(10))
+        model = f.read(mlen).decode("utf-8")
+        buf = f.read()
+    if n != N:
+        raise ValueError(f"缓存条数 {n} 与语料 {N} 不一致")
+    if model != EMB_MODEL:
+        raise ValueError(f"缓存模型 {model} 与当前 {EMB_MODEL} 不一致")
+    if len(buf) != n * dim * 4:
+        raise ValueError("缓存文件长度不符")
+    stride = dim * 4
+    out = []
+    for i in range(n):
+        a = array.array("f")
+        a.frombytes(buf[i * stride:(i + 1) * stride])
+        out.append(a)
+    return out, dim
+
+
+def _warmup():
+    global DOC_VEC, VEC_DIM, _VEC_ERROR
+    try:
+        if os.path.exists(VEC_FILE):
+            t0 = time.time()
+            print("loading cached vectors ...", flush=True)
+            vecs, dim = _load_vec()
+            DOC_VEC, VEC_DIM = vecs, dim
+            _VEC_READY.set()
+            print(f"vectors from cache: {len(vecs)} x {dim} in {time.time() - t0:.1f}s", flush=True)
+            return
+    except Exception as exc:
+        print(f"[warn] 向量缓存不可用，改为远端编码：{exc}", flush=True)
+
+    try:
+        print("loading remote embeddings ...", flush=True)
+        t0 = time.time()
+        vecs = embed_texts([c["text"] for c in CHUNKS])
+        DOC_VEC = vecs
+        VEC_DIM = len(vecs[0]) if vecs else 0
+        _VEC_READY.set()
+        print(f"embeddings ready: {len(vecs)} x {VEC_DIM} in {time.time() - t0:.1f}s", flush=True)
+        _save_vec(vecs, VEC_DIM)
+    except Exception as exc:  # 远端不可达/鉴权失败/模型名错：降级纯 BM25，不阻断服务
+        _VEC_ERROR = str(exc)[:200]
+        DOC_VEC = None
+        print(f"[warn] embedding 初始化失败，降级为纯 BM25：{exc}", flush=True)
+
+
+def dense_ok():
+    return bool(DENSE_OK and _VEC_READY.is_set())
+
+
+def dense_status():
+    if not DENSE_OK:
+        return "off"
+    if _VEC_READY.is_set():
+        return "ready"
+    return "error" if _VEC_ERROR else "loading"
+
+
+def wait_dense(timeout=600):
+    """等后台预热结束，主要给 eval.py 用，避免把降级档指标误当成混合检索指标。"""
+    if DENSE_OK:
+        _VEC_READY.wait(timeout)
+    return dense_ok()
+
+
+if DENSE_OK:
+    if os.environ.get("EMB_WARMUP", "bg").strip().lower() == "sync":
+        _warmup()
+    else:
+        # 后台预热：端口先起来，托管平台不会因为编码 8000 段而判部署超时
+        threading.Thread(target=_warmup, daemon=True).start()
+
+
+def _cos(qv):
+    if _SUMPROD:
+        return [math.sumprod(qv, dv) for dv in DOC_VEC]
+    return [sum(a * b for a, b in zip(qv, dv)) for dv in DOC_VEC]
+
+
+def grams_cov(q, chunk):
+    qg, tg = set(grams(q)), set(grams(chunk["text"]))
+    return len(qg & tg) / len(qg) if qg else 0.0
+
+
+def bm25(q):
+    qg = set(grams(q))
+    scores = [0.0] * N
+    for w in qg:
+        post = POST.get(w)
+        if not post:
+            continue
+        df = len(post)
+        idf = math.log(1 + (N - df + 0.5) / (df + 0.5))
+        for v in post:
+            i = v >> 8
+            f = v & 255
+            scores[i] += idf * f * 2.2 / (f + 1.2 * (1 - 0.75 + 0.75 * DLEN[i] / AVG))
+    return scores
+
+
+def _norm(xs):
+    lo, hi = min(xs), max(xs)
+    return [(x - lo) / (hi - lo) if hi - lo > 1e-9 else 0.0 for x in xs]
+
+
+def _query_vec(q):
+    if not dense_ok():
+        return None
+    try:
+        return embed_texts([q])[0]
+    except Exception:
+        return None  # 单次 embedding 抖动：本次请求降级纯 BM25
+
+
+def retrieve(q, qv=None, k=None, b=None):
+    if k is None:
+        k = TOP_K
+    if b is None:
+        b = bm25(q)
+    if qv is None:
+        qv = _query_vec(q)
+    if dense_ok() and qv is not None:
+        d = _cos(qv)
+        nb, nd = _norm(b), _norm(d)
+        fused = [W_BM25 * nb[i] + W_DENSE * nd[i] for i in range(N)]
+    else:
+        fused = b
+    order = sorted(range(N), key=lambda i: -fused[i])[:k]
+    return [(CHUNKS[i], fused[i]) for i in order]
+
+
+def gated(q, qv=None, b=None):
+    if b is None:
+        b = bm25(q)
+    if qv is None:
+        qv = _query_vec(q)
+    if dense_ok() and qv is not None:
+        d = _cos(qv)
+        return max(b) < BM25_TH and max(d) < DENSE_TH
+    # 降级：无向量时，用词面覆盖率兜底，阈值偏保守（纯 BM25 拒答不可靠）。
+    top1 = CHUNKS[max(range(N), key=lambda i: b[i])]
+    return max(b) < BM25_TH and grams_cov(q, top1) < 0.5
+
+
+# ---------------- 远端 LLM（OpenAI 兼容） ----------------
+def call_llm(messages, max_new=128):
+    if not (LLM_BASE and LLM_KEY and LLM_MODEL):
+        raise RuntimeError("LLM 环境变量未配置（LLM_BASE / LLM_KEY / LLM_MODEL）")
+    payload = {
+        "model": LLM_MODEL,
+        "messages": messages,
+        "temperature": 0.0,
+        "max_tokens": max_new,
+        "stream": False,
+    }
+    data = _post_json(LLM_BASE + "/chat/completions", payload, LLM_KEY, timeout=60)
+    return data["choices"][0]["message"]["content"]
+
+
+def parse_json(text):
+    """从模型输出里兜底提取 JSON：收集所有 {...} 候选，从后往前试解析。"""
+    if not text:
+        return {}
+    candidates = re.findall(r"\{.*?\}", text, re.S)
+    m = re.search(r"\{.*\}", text, re.S)
+    if m and m.group(0) not in candidates:
+        candidates.append(m.group(0))
+    for c in reversed(candidates):
+        try:
+            return json.loads(c)
+        except Exception:
+            continue
+    return {}
+
+
+def clean(s):
+    return re.sub(r"[\s，。、,.;；:：]", "", s or "")
+
+
+_SENT = re.compile(r"[^。！？；!?;\n]+[。！？；!?;]?")
+
+
+def idf_cov(q, text):
+    """IDF 加权字面覆盖率：常用字（的、是、什么）权重低，专名（爬行垫、以太币）权重高。
+    比纯字符重合更能区分“问的是语料里的事”和“问的根本不在语料里”。"""
+    qg = set(grams(q))
+    tg = set(grams(text or ""))
+    num = den = 0.0
+    for g in qg:
+        w = math.log(1 + N / (DF.get(g, 0) + 0.5))
+        den += w
+        if g in tg:
+            num += w
+    return num / den if den else 0.0
+
+
+def best_sentence(q, text):
+    """从段落里挑与问题最相关的一句：IDF 覆盖率最高，同分取更短的。
+    返回 (句子, 覆盖率)。"""
+    best, best_score, best_cov = "", -1.0, 0.0
+    for s in _SENT.findall(text or ""):
+        s = s.strip()
+        if len(s) < 6:
+            continue
+        cov = idf_cov(q, s)
+        score = cov - 0.002 * max(0, len(s) - 80)
+        if score > best_score:
+            best, best_score, best_cov = s, score, cov
+    return best, best_cov
+
+
+def supports(ans, text):
+    a, t = clean(ans), clean(text)
+    if not a:
+        return False
+    if a in t:
+        return True
+    nums = re.findall(r"\d+", a)
+    if nums and all(n in t for n in nums):
+        return True
+    # 收紧：最长公共片段至少 8 个字符才算有支撑，避免把无关段落误判为引用
+    return difflib.SequenceMatcher(None, a, t).find_longest_match(0, len(a), 0, len(t)).size >= 8
+
+
+class ExtractReq(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class AskReq(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+
+
+@app.get("/meta")
+def meta():
+    """前端启动时读取：实例名、标题、副标题、示例输入。换实例前端文案自动跟着变。"""
+    return {
+        "instance": INSTANCE,
+        "title": CFG["title"],
+        "subtitle": CFG["subtitle"],
+        "samples": CFG.get("samples") or {},
+        "refusal": REFUSAL,
+        "paragraphs": N,
+        "llm": llm_ready(),
+    }
+
+
+@app.get("/health")
+def health():
+    return {
+        "ok": True,
+        "instance": INSTANCE,
+        "title": CFG["title"],
+        "paragraphs": N,
+        "llm_configured": llm_configured(),
+        "llm_model": LLM_MODEL,
+        "llm_ready": llm_ready(),
+        "llm_status": llm_status(),
+        "llm_error": _LLM_ERR,
+        "answer_mode": "llm" if llm_ready() else "extractive",
+        "dense_configured": DENSE_OK,
+        "dense_status": dense_status(),
+        "dense_dim": VEC_DIM,
+        "dense_error": _VEC_ERROR,
+        "emb_model": EMB_MODEL,
+        "top_k": TOP_K,
+        "bm25_th": BM25_TH,
+        "dense_th": DENSE_TH,
+        "ex_cov_th": EX_COV_TH,
+        "auth_required": bool(API_KEYS),
+        "rate_per_min": RATE_PER_MIN,
+    }
+
+
+@app.post("/extract")
+@app.post("/v1/extract")
+def extract(req: ExtractReq, request: Request):
+    _guard(request)
+    t0 = time.time()
+    if not llm_ready():
+        return {"entities": {}, "raw": "", "mode": "unavailable",
+                "error": "实体抽取需要生成模型，当前不可用（问答页仍可用抽取式回答）",
+                "latency_s": round(time.time() - t0, 3)}
+    try:
+        raw = call_llm(
+            [{"role": "system", "content": CFG["ner_sys"]}, {"role": "user", "content": req.text}],
+            max_new=128,
+        )
+        data = parse_json(raw)
+        if not isinstance(data, dict):
+            data = {}
+        return {"entities": data, "raw": raw.strip()[:300], "mode": "llm",
+                "latency_s": round(time.time() - t0, 3)}
+    except Exception:
+        return {"entities": {}, "raw": "", "mode": "error", "error": "模型服务暂不可用，请稍后再试",
+                "latency_s": round(time.time() - t0, 3)}
+
+
+@app.post("/ask")
+@app.post("/v1/ask")
+def ask(req: AskReq, request: Request):
+    _guard(request)
+    t0 = time.time()
+    qv = _query_vec(req.question)
+    b = bm25(req.question)          # 只算一次 BM25，供检索与门控共用
+    hits = retrieve(req.question, qv, b=b)
+    if gated(req.question, qv, b=b):
+        return {
+            "answer": REFUSAL,
+            "citations": [],
+            "refused": True,
+            "mode": "gate",
+            "sources": [{"pid": c["pid"], "text": c["text"][:160]} for c, _ in hits],
+            "latency_s": round(time.time() - t0, 3),
+        }
+
+    def extractive(note=""):
+        """无 LLM 或调用失败：直接用最相关的原句作答，答案必在语料里，引用不会空挂。
+        再加一道字面覆盖率门控——超纲问题在这一档最容易“硬答”，必须挡掉。"""
+        top = hits[0][0]
+        best, best_cov = best_sentence(req.question, top["text"])
+        if not best:                       # 段落太短没有可当答案的句子
+            best, best_cov = top["text"][:80], 0.0
+        if best_cov < EX_COV_TH:
+            return {
+                "answer": REFUSAL,
+                "citations": [],
+                "refused": True,
+                "mode": "gate",
+                "note": f"检索到的最相关段落与问题字面重合 {best_cov:.2f}，低于阈值 {EX_COV_TH}",
+                "sources": [{"pid": top["pid"], "text": top["text"][:160]}],
+                "latency_s": round(time.time() - t0, 3),
+            }
+        out = {
+            "answer": best,
+            "citations": [1],
+            "refused": False,
+            "mode": "extractive",
+            "sources": [{"pid": top["pid"], "text": top["text"][:200]}],
+            "latency_s": round(time.time() - t0, 3),
+        }
+        if note:
+            out["note"] = note
+        return out
+
+    if not llm_ready():
+        return extractive("未配置或不可用生成模型，当前为抽取式回答（直接返回语料原句）")
+
+    ctx = "\n".join(f"[{i+1}] {c['text']}" for i, (c, _) in enumerate(hits))
+    try:
+        raw = call_llm(
+            [{"role": "system", "content": CFG["ask_sys"]},
+             {"role": "user", "content": f"【资料】\n{ctx}\n\n【问题】{req.question}"}],
+            max_new=64,
+        )
+        o = parse_json(raw)
+        ans = str(o.get("answer", "")).strip() if isinstance(o, dict) else ""
+        cit_raw = o.get("citations", []) if isinstance(o, dict) else []
+
+        cit = []
+        for x in cit_raw:
+            try:
+                i = int(x)
+                if 1 <= i <= len(hits):
+                    cit.append(i)
+            except Exception:
+                pass
+        cit = [i for i in cit if supports(ans, hits[i - 1][0]["text"])]
+        if not cit:
+            cit = [i + 1 for i, (c, _) in enumerate(hits) if supports(ans, c["text"])]
+        if not cit:
+            ans = REFUSAL
+
+        return {
+            "answer": ans,
+            "citations": cit,
+            "refused": ans == REFUSAL,
+            "mode": "llm",
+            "sources": [{"pid": hits[i - 1][0]["pid"], "text": hits[i - 1][0]["text"][:200]} for i in cit],
+            "latency_s": round(time.time() - t0, 3),
+        }
+    except Exception as exc:
+        # 远端抖动不把用户挡在门外：退回抽取式，同时熔断，后续请求不再白等超时
+        global _LLM_OK, _LLM_ERR, _LLM_CHECKED
+        _LLM_OK, _LLM_ERR, _LLM_CHECKED = False, str(exc)[:160], time.time()
+        return extractive("生成模型调用失败，已退回抽取式回答")
+
+
+@app.get("/")
+def index():
+    return FileResponse(_path(CFG["static"]))

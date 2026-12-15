@@ -1,0 +1,30 @@
+# Render 一键部署（New → Blueprint → 选这个仓库）
+# 免费档 512MB / 0.1 CPU 够跑：倒排索引约 147MB + 向量缓存 32MB
+services:
+  - type: web
+    name: rag-demo-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: EMB_WARMUP
+        value: bg
+      - key: RATE_PER_MIN
+        value: "30"
+      # 下面四个留空也能跑（抽取式档），填了自动升级为生成式
+      - key: LLM_BASE
+        sync: false
+      - key: LLM_KEY
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: EMB_BASE
+        sync: false
+      - key: EMB_KEY
+        sync: false
+      - key: EMB_MODEL
+        sync: false

@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RAG 问答 · 信息抽取演示</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --text:#e8ecf3; --muted:#8b94a6; --accent:#4d7cff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:15px/1.65 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 28px; }
+  .tabs { display:flex; gap:8px; margin-bottom:18px; }
+  .tab { padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:transparent;
+         color:var(--muted); cursor:pointer; font-size:14px; }
+  .tab.on { background:var(--card); color:var(--text); border-color:#3b4a6b; }
+  .panel { display:none; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+  .panel.on { display:block; }
+  label { display:block; color:var(--muted); font-size:12.5px; margin-bottom:8px; letter-spacing:.4px; }
+  textarea { width:100%; min-height:96px; resize:vertical; background:#0f1218; color:var(--text);
+             border:1px solid var(--line); border-radius:8px; padding:12px; font:inherit; }
+  button { margin-top:12px; padding:9px 18px; border-radius:8px; border:0; background:var(--accent);
+           color:#fff; font-size:14px; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:default; }
+  pre { margin:16px 0 0; padding:14px; background:#0f1218; border:1px solid var(--line);
+        border-radius:8px; overflow:auto; font-size:13px; white-space:pre-wrap; word-break:break-word; }
+  .src { margin-top:10px; padding:10px 12px; border-left:2px solid var(--accent); background:#0f1218;
+         border-radius:6px; font-size:13px; color:#c8d0de; }
+  .pill { display:inline-block; font-size:11.5px; padding:2px 8px; border-radius:99px; margin-left:8px; }
+  .ok { background:#12351f; color:#5fd38a; } .no { background:#3a1c1c; color:#ff9b9b; }
+  .meta { color:var(--muted); font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="h-title">RAG 检索问答 · 信息抽取演示</h1>
+  <div class="sub" id="h-sub">BM25 检索 + 引用溯源 + 超纲拒答 + 引用支撑校验 ｜ 生成走 OpenAI 兼容远端模型 ｜ 纯 Python 后端，不携带模型权重</div>
+
+  <div class="tabs">
+    <div class="tab on" data-tab="extract">信息抽取 → JSON</div>
+    <div class="tab" data-tab="ask">知识库问答（带引用）</div>
+  </div>
+
+  <div class="panel on" id="p-extract">
+    <label>输入一段中文文本</label>
+    <textarea id="t-extract">浙商银行企业信贷部叶老桂博士则从另一个角度对五道门槛进行了解读。</textarea>
+    <button id="b-extract">抽取</button>
+    <pre id="o-extract" hidden></pre>
+    <div class="meta" id="m-extract"></div>
+  </div>
+
+  <div class="panel" id="p-ask">
+    <label>问一个语料里有的问题，或故意问语料里没有的</label>
+    <textarea id="t-ask">爬行垫什么材质的好？</textarea>
+    <button id="b-ask">提问</button>
+    <pre id="o-ask" hidden></pre>
+    <div id="s-ask"></div>
+    <div class="meta" id="m-ask"></div>
+  </div>
+</div>
+
+<script>
+// 文案与示例输入随实例配置走：换 INSTANCE 不用改前端
+fetch('/meta').then(r => r.json()).then(m => {
+  if (m.title) { document.title = m.title; document.getElementById('h-title').textContent = m.title; }
+  if (m.subtitle) document.getElementById('h-sub').textContent = m.subtitle;
+  const s = m.samples || {};
+  if (s.extract) document.getElementById('t-extract').value = s.extract;
+  if (s.ask) document.getElementById('t-ask').value = s.ask;
+  // 没配生成模型：抽取页需要模型，直接标灰并把默认页切到问答（问答有抽取式兜底）
+  if (m.llm === false) {
+    const te = document.querySelector('.tab[data-tab="extract"]');
+    te.textContent = '信息抽取（需配置模型）';
+    te.style.opacity = '.45';
+    te.style.cursor = 'default';
+    te.onclick = null;
+    document.querySelector('.tab[data-tab="ask"]').click();
+    document.getElementById('h-sub').textContent =
+      (m.subtitle || '') + ' ｜ 当前未配置生成模型，问答为抽取式（直接返回语料原句）';
+  }
+}).catch(() => {});
+
+const tabs = document.querySelectorAll('.tab');
+const panels = { extract: document.getElementById('p-extract'), ask: document.getElementById('p-ask') };
+tabs.forEach(t => t.onclick = () => {
+  tabs.forEach(x => x.classList.remove('on'));
+  Object.values(panels).forEach(p => p.classList.remove('on'));
+  t.classList.add('on');
+  panels[t.dataset.tab].classList.add('on');
+});
+
+document.getElementById('b-extract').onclick = async () => {
+  const btn = document.getElementById('b-extract');
+  const out = document.getElementById('o-extract');
+  btn.disabled = true; btn.textContent = '推理中…';
+  try {
+    const r = await fetch('/extract', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ text: document.getElementById('t-extract').value }) });
+    const d = await r.json();
+    out.hidden = false;
+    out.textContent = d.error || d.detail || JSON.stringify(d.entities, null, 2);
+    document.getElementById('m-extract').textContent = `耗时 ${d.latency_s}s`;
+  } catch (e) {
+    out.hidden = false; out.textContent = '出错：' + e;
+  } finally { btn.disabled = false; btn.textContent = '抽取'; }
+};
+
+document.getElementById('b-ask').onclick = async () => {
+  const btn = document.getElementById('b-ask');
+  const out = document.getElementById('o-ask');
+  const src = document.getElementById('s-ask');
+  btn.disabled = true; btn.textContent = '检索中…'; src.innerHTML = '';
+  try {
+    const r = await fetch('/ask', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ question: document.getElementById('t-ask').value }) });
+    const d = await r.json();
+    out.hidden = false;
+    if (d.error || d.detail) {
+      out.innerHTML = `<b>${d.error || d.detail}</b>`;
+    } else {
+      const pill = d.refused ? '<span class="pill no">拒答</span>' : '<span class="pill ok">已作答</span>';
+      out.innerHTML = `<b>${d.answer}</b>${pill}` +
+        (d.citations && d.citations.length ? `<div style="color:#8b94a6;margin-top:6px">引用：${d.citations.map(i => '[' + i + ']').join(' ')}</div>` : '');
+    }
+    src.innerHTML = (d.sources || []).map((s, i) =>
+      `<div class="src"><b>[${d.citations[i] ?? i + 1}]</b> ${s.pid}<br>${s.text}</div>`).join('');
+    const modeName = { llm: '生成式回答', extractive: '抽取式原文', gate: '拒答' }[d.mode] || '';
+    document.getElementById('m-ask').textContent =
+      (modeName ? `回答方式 ${modeName} ｜ ` : '') + `耗时 ${d.latency_s}s` + (d.note ? ` ｜ ${d.note}` : '');
+  } catch (e) {
+    out.hidden = false; out.textContent = '出错：' + e;
+  } finally { btn.disabled = false; btn.textContent = '提问'; }
+};
+</script>
+</body>
+</html>

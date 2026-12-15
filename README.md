@@ -1,0 +1,179 @@
+# deploy-api · 可部署的检索问答内核（多实例）
+
+把 portfolio-real 的两个案例（中文实体抽取、带引用的知识库问答）做成一个**纯 Python 后端**，不携带任何模型权重，可部署到免费托管档。
+
+同一个 `app.py` 可以跑多个垂直产品：换 `instances/<name>/` 下的语料与配置就是另一个实例，代码不动。默认实例 `portfolio` 使用内置 `rag/` 语料。
+
+## 案例与指标
+
+- **实体抽取（CLUENER2020，10 类）**：Qwen2.5-1.5B-Instruct + LoRA（r=8，约 0.59% 可训练参数），3,000 条样本训练；120 条 dev 子集 F1 从 base 0.079 提升到 0.660（bootstrap 95% CI [0.596, 0.718]），JSON 合法率 86.7% → 100%。
+- **知识库问答（DuReader-robust，8,000 段）**：BM25 字符 n-gram + bge-small 向量混合检索，双条件门控拒答超纲问题，生成后做引用支撑校验；200 可答题 + 40 超纲题回归。
+- 本演示版把生成换成远端 OpenAI 兼容接口，检索、拒答、引用校验逻辑保留；后端纯 Python、不携带模型权重。
+
+> 口径：NER 结果为 120 条子集、单次训练/单次评测，属 demo 级，不是生产级；RAG 纯 BM25 降级档门控不可靠（超纲拦截弱），公开演示建议配齐远端 embedding 走混合检索，上线后用 `rag/questions.jsonl` 回归再调阈值。
+
+## 与本地版的区别
+
+| 项 | 本地版（`../service`） | 本目录（API 版） |
+|---|---|---|
+| 检索 | BM25 + bge-small 向量混合 | 选配远端 embedding 做混合；未配回退纯 BM25 |
+| 生成 | 本地 Qwen2.5-1.5B + LoRA | 远端 OpenAI 兼容 Chat Completions |
+| 模型权重 | 3 GB 随机器 | 不带权重，向量走远端接口 |
+| 后端内存 | 数 GB | 数百 MB 内，可上免费档 |
+| 保留能力 | — | 引用溯源、超纲拒答、引用支撑校验、JSON 兜底解析 |
+| 领域扩展 | 改代码 | 只加一个 `instances/<name>/` 目录，代码不动 |
+
+> 作品叙事相应调整为：**RAG 检索工程 + 引用/拒答/校验逻辑 + 可替换的 LLM/embedding 后端**。本地小模型训练与评测过程仍以文档、截图、评测报告形式放在作品集里。
+
+## 多实例：一个内核跑多个产品
+
+一个实例 = 一份语料 + 一份配置。语料、文案、示例、门控阈值、系统提示词都在 `instances/<name>/config.json` 里，`app.py` 不认识任何具体领域。
+
+```powershell
+# 1) 复制模板
+Copy-Item -Recurse instances\_template instances\wenlv
+
+# 2) 把 md/txt 资料转成语料
+.venv\Scripts\python build_corpus.py --src D:\资料\瑞丽文旅 --out instances\wenlv\corpus.jsonl
+
+# 3) 改 instances\wenlv\config.json（标题/副标题/示例/refusal/阈值）
+
+# 4) 切换实例
+$env:INSTANCE="wenlv"
+.venv\Scripts\uvicorn app:app --host 127.0.0.1 --port 8010
+```
+
+- 实例目录里缺哪个文件就退回根目录：只放 `corpus.jsonl` 也能跑，前端还用根目录的 `static/index.html`。
+- 前端启动时读 `/meta` 拿标题、副标题、示例输入，**换实例不用改前端代码**。
+- 每个实例的向量缓存必须各存各的（`doc_vec.f32` 在实例目录内），模型名与段数变化会自动失效重算。
+- 字段说明见 `instances/README.md`。
+
+### 关于检索档位（实测）
+
+在 200 可答题 + 40 超纲题的评测集上：
+
+- **配齐远端 embedding（混合检索）**：检索排序与超纲门控按原版逻辑实现；真实 embedding 下的命中与拦截需上线后用评测集回归确认，推荐上线用这一档。
+- **纯 BM25 降级**（未配 embedding）：top1 命中 57%、top5 命中 77.5%；门控只剩词面兜底，超纲题大概率不会被拒答、可能硬答。仅用于临时演示，不建议作为公开 demo 的最终状态。
+
+## 三档回答模式（没有 Key 也能对外跑）
+
+服务按“当前有什么”自动选档，不需要改代码或重启：
+
+| 档位 | 触发条件 | 行为 | 实测（200 可答 + 40 超纲） |
+|---|---|---|---|
+| 生成式 | LLM 探活通过 | 检索 5 段 → 模型按资料作答 → 引用支撑校验 | 取决于模型，引用不过校验会改判未找到 |
+| 抽取式 | 未配 LLM，或探活失败 | 返回最相关段落里最匹配的原句 + 引用 | 作答率 85.5%，答案永远是语料原句 |
+| 拒答 | 门控触发 | 返回拒答话术 + 命中的段落供核对 | 超纲拒答 80.0%（`EX_COV_TH=0.33`） |
+
+几点实现说明：
+
+- **LLM 探活**：启动时用 1 token 的请求试一次，失败即判定不可用并降级；之后每 `LLM_CHECK_SEC`（默认 600 秒）后台重探，**换好 Key 不用重启，自动切回生成式**。
+- **熔断**：生成式请求失败会立刻标记不可用，后续请求不再白等 20 秒超时，直接走抽取式。
+- **抽取式门控**用 IDF 加权字面覆盖率（常用字权重低、专名权重高），比纯字符重合更能区分“问的是语料里的事”和“问的根本不在语料里”；阈值 `EX_COV_TH` 可调。
+- 前端会读 `/meta` 的 `llm` 字段：不可用时把“信息抽取”页置灰并自动切到问答页，页脚标注“回答方式 抽取式原文”。
+
+所以**公网部署不再被 Key 卡住**：先上线跑抽取式，Key 修好后自动升级为生成式。
+
+## 目录结构
+
+```
+deploy-api/
+├─ app.py               # FastAPI 服务：/health /meta /extract /ask /（+ /v1/* 别名）
+├─ eval.py              # 评测集回归脚本：python eval.py
+├─ build_corpus.py      # 资料整理成 corpus.jsonl：md/txt → 分段 → jsonl
+├─ instances/
+│  ├─ README.md         # 实例字段说明与建库步骤
+│  ├─ _template/        # 模板：config.json + 占位语料
+│  └─ portfolio/        # 默认实例：文案/示例/阈值（语料沿用下面的 rag/）
+├─ static/index.html    # 演示单页（两个 Tab，文案由 /meta 下发）
+├─ rag/
+│  ├─ corpus.jsonl      # 8000 段公开评测语料（6.3 MB）
+│  ├─ questions.jsonl     # 200 可答题 + 40 超纲题（回归用）
+│  ├─ gate.json         # 原版阈值存档（运行阈值以实例配置/环境变量为准）
+│  └─ doc_vec.f32       # 向量缓存：首次编码后自动生成（约 31 MB），建议一并提交
+├─ requirements.txt
+├─ .env.example         # 环境变量样例（复制为 .env 或填到托管平台）
+└─ .gitignore
+```
+
+## 本地运行
+
+两种填法二选一：复制 `.env.example` 为 `.env` 后填值（`app.py` 启动时会读同目录 `.env`，已存在的同名环境变量优先），或在终端里用 `$env:` 设置。
+
+```powershell
+cd deploy-api
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+
+# 方式一（推荐）：复制 .env.example 为 .env，填好后直接启动
+Copy-Item .env.example .env
+
+# 方式二：临时用环境变量
+$env:LLM_BASE="https://api.siliconflow.cn/v1"   # 或 https://api.deepseek.com/v1
+$env:LLM_KEY="你的密钥"
+$env:LLM_MODEL="Qwen/Qwen2.5-7B-Instruct"      # 按所选平台模型名填写
+
+$env:EMB_BASE="https://api.siliconflow.cn/v1"
+$env:EMB_KEY="你的密钥"
+$env:EMB_MODEL="BAAI/bge-m3"                   # 硅基流动没有 bge-small 系列
+
+.venv\Scripts\uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+打开 http://127.0.0.1:8000 。`/health` 里：未配 LLM 时 `llm_configured: false`；未配 embedding 时 `dense_status: "off"`，走纯 BM25 降级档。
+
+### 向量缓存（重要）
+
+- 首次编码成功后会把向量写到 `rag/doc_vec.f32`（8000 × 1024，约 31 MB）。之后启动直接读该文件，**0.3 秒**就绪，不再调远端。
+- 想省掉线上冷启动的 2–5 分钟编码：本地配齐 `EMB_*`、启动一次、确认生成了 `rag/doc_vec.f32`，然后把这个文件一起提交进仓库。
+- 缓存里有模型名，换了 `EMB_MODEL` 会自动失效并重新编码，不会拿错的向量硬算。
+- 向量预热默认在后台线程跑，端口先起来；`EMB_WARMUP=sync` 可改成启动时同步编码（评测更稳，但托管平台可能判部署超时）。
+
+## 部署到免费托管（以 Render 为例）
+
+> 注册、绑仓库、填密钥等操作由本人在平台完成；以下为步骤清单。
+
+1. 把 `deploy-api` 目录推到一个 GitHub 仓库（**不要把密钥写进代码或 `.env` 提交**）。
+2. Render → New → Web Service → 连接该仓库。
+3. 配置：
+   - Language：Python 3
+   - Build Command：`pip install -r requirements.txt`
+   - Start Command：`uvicorn app:app --host 0.0.0.0 --port $PORT`
+4. Environment Variables 填写：
+   - `LLM_BASE`、`LLM_KEY`、`LLM_MODEL`
+   - `EMB_BASE`、`EMB_KEY`、`EMB_MODEL`（推荐配齐，启用混合检索与向量门控；`EMB_MODEL` 填 `BAAI/bge-m3`）
+   - 可选 `INSTANCE`（默认 `portfolio`，换实例才需要填）
+   - 可选 `BM25_TH`（默认 20）、`DENSE_TH`（默认 0.55）、`EMB_WARMUP`（默认 bg）
+   - 可选 `API_KEYS`（开对外 API 时填，逗号分隔多把）、`RATE_PER_MIN`（默认 30）、`CORS_ORIGINS`（默认 `*`）
+   - 若已提交 `rag/doc_vec.f32`，冷启动直接读缓存，不产生编码费用
+5. 部署完成后访问给的公网 URL；免费档 15 分钟无流量会休眠，下次请求冷启动约 1 分钟。
+
+备选：Koyeb、Railway 试用额度；启动命令同理。512 MB 免费档实测余量足够：倒排索引工作集约 **147 MB**，1024 维向量 float32 存储约 **32 MB**，整体不足 200 MB。若托管平台提示超限，先不配 `EMB_*` 或改用 `netease-youdao/bce-embedding-base_v1`（768 维）。
+
+## 接口
+
+| 方法 | 路径 | 入参 | 返回 |
+|---|---|---|---|
+| GET | `/health` | — | `{ok, instance, title, paragraphs, llm_configured, llm_ready, llm_status, llm_error, answer_mode, dense_*, top_k, bm25_th, dense_th, ex_cov_th, auth_required, rate_per_min}` |
+| GET | `/meta` | — | `{instance, title, subtitle, samples, refusal, paragraphs, llm}`（前端文案来源） |
+| POST | `/extract` | `{"text": "..."}` | `{entities, raw, mode, latency_s}` |
+| POST | `/ask` | `{"question": "..."}` | `{answer, citations, refused, mode, sources, latency_s}` |
+
+> `/ask` 的 `mode` 取 `llm` / `extractive` / `gate`，前端据此显示“生成式回答 / 抽取式原文 / 拒答”。
+
+> `/v1/extract`、`/v1/ask` 与上面两个路径等价，方便当正式 API 调；`/docs` 有自动生成的交互文档。
+> 设置 `API_KEYS` 后，POST 接口需带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`，否则 401；每 IP 每分钟超过 `RATE_PER_MIN`（默认 30）返回 429。
+> 模型未配置或远端调用失败时，两个推理接口返回 HTTP 200 + 兜底空结构，并带 `error` 简短提示，不抛出内部堆栈。入参非空且有长度上限（抽取 2000 字、提问 500 字），非法入参由 FastAPI 返回 422。
+
+## 阈值与评测
+
+- 门控（配齐 embedding 时）：`BM25_TH`（BM25 最高分）与 `DENSE_TH`（向量最大相似度）**同时低于**阈值才判为语料未覆盖、直接拒答。阈值原是在混合检索下标定的；上线后建议用 `rag/questions.jsonl`（200 可答题 + 40 超纲题）回归一遍，必要时调整。`rag/gate.json` 仅为原版存档，运行时不读取。
+- 纯 BM25 降级档没有向量信号，门控不可靠，不要据此评估拒答能力。
+- 本地/上线后跑回归：在 `deploy-api` 目录执行 `python eval.py`，查看 top1/top5 命中与超纲拦截。
+- 引用校验：答案必须能在段落中找到原句、或数字全部命中、或最长公共片段 ≥ 8 字符；不满足的引用会被剔除，避免把无关段落挂上来。
+
+## 安全与合规
+
+- API 密钥只放平台环境变量，不进仓库；`.gitignore` 已排除 `.env`、`config.json`、`__pycache__`。
+- 语料来自 DuReader-robust 公开评测集，仅保留演示所需片段，不再二次分发原始数据包。
+- 演示数据为合成/公开评测内容，不含真实客户信息。

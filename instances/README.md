@@ -1,0 +1,37 @@
+# 实例模板
+
+一个实例 = 一份语料 + 一份配置，共用同一个 `app.py`。上线时只改 `INSTANCE` 环境变量，不用改代码。
+
+## 步骤
+
+1. 复制本目录：`cp -r instances/_template instances/wenlv`
+2. 把资料整理成语料（md/txt 目录可直接转）：
+   ```bash
+   python build_corpus.py --src D:\资料\瑞丽文旅 --out instances/wenlv/corpus.jsonl
+   ```
+   没有测试集就先手动问 30–50 条，把「问题 / 正确 pid」写进 `questions.jsonl` 再跑 `python eval.py` 调阈值。
+3. 改 `config.json`：标题、副标题、示例输入、拒答措辞、门控阈值。
+4. 启动：`$env:INSTANCE="wenlv"` 后照常 `uvicorn app:app --port 8010`。
+5. 验收：`/health` 里 `instance=wenlv`、`paragraphs` 等于新语料段数、`dense_status=ready`。
+
+## 字段说明
+
+| 字段 | 作用 | 不填时 |
+| --- | --- | --- |
+| `title` / `subtitle` | 页面标题与副标题，`/meta` 下发给前端 | 通用文案 |
+| `corpus` | 语料 jsonl，每行 `{"pid","text"}` | `rag/corpus.jsonl` |
+| `questions` | 回归测试集，每行 `{"question","gold_pid"}`，超纲题 `gold_pid` 留空 | `rag/questions.jsonl` |
+| `vec` | 向量缓存（首次编码后自动生成，需提交进仓库） | `rag/doc_vec.f32` |
+| `static` | 前端页面 | `static/index.html` |
+| `top_k` | 检索返回条数 | 5 |
+| `w_bm25` / `w_dense` | 融合权重，两者和取 1 | 0.45 / 0.55 |
+| `bm25_th` / `dense_th` | 双条件拒答阈值，两个都低于阈值才拒答 | 20 / 0.55 |
+| `refusal` | 拒答话术 | `未找到` |
+| `samples` | 页面预填的示例输入 | 空 |
+| `ask_sys` / `ner_sys` | 覆盖系统提示词（留空用默认） | 默认 |
+
+## 注意
+
+- 实例目录里的文件名优先于根目录，所以可以只覆盖一部分（比如只放 `corpus.jsonl`，前端仍用根目录的）。
+- 不同实例的语料不同，向量缓存**必须**分开放在各自目录里，模型或段数一变缓存会自动失效重算。
+- `_template` 里的语料是占位文本，别拿它当产品上线。

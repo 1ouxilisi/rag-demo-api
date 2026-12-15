@@ -1,0 +1,16 @@
+.env
+*.pyc
+__pycache__/
+.venv/
+
+# 只忽略根目录的本地配置；instances/*/config.json 是实例配置，必须提交
+/config.json
+
+# 向量缓存的临时文件（*/doc_vec.f32 本身要提交，用来省掉线上冷启动编码）
+*.f32.tmp
+
+# 本地运行日志
+server.log
+server.err
+server.*
+*.log

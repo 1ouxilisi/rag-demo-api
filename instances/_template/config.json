@@ -1,0 +1,18 @@
+{
+  "title": "示例实例 · 换成你的领域",
+  "subtitle": "这个目录是模板：复制一份改名，替换 corpus.jsonl 与下面的文案，再改 config.json 即可",
+  "corpus": "corpus.jsonl",
+  "questions": "questions.jsonl",
+  "vec": "doc_vec.f32",
+  "static": "static/index.html",
+  "top_k": 5,
+  "w_bm25": 0.45,
+  "w_dense": 0.55,
+  "bm25_th": 20,
+  "dense_th": 0.55,
+  "refusal": "资料里没有相关信息",
+  "samples": {
+    "extract": "把这里换成一段你想抽取实体的文本。",
+    "ask": "把这里换成一句语料里能回答的问题。"
+  }
+}
