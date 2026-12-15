@@ -59,3 +59,11 @@ print(f"超纲 {len(OOD)}：拦截={ood_block}/{len(OOD)}")
 print(f"耗时 {time.time() - t0:.1f}s")
 if not app.dense_ok():
     print("提示：当前为纯 BM25 降级档，门控不可靠，配好 EMB_* 后再评估拒答指标。")
+
+# EVAL_ASSERT=1 时给 CI 用：低于基线就红，不让检索质量悄悄退化。
+if os.getenv("EVAL_ASSERT") == "1":
+    min_top1 = int(os.getenv("MIN_TOP1", "0"))
+    min_top5 = int(os.getenv("MIN_TOP5", "0"))
+    ok = t1 >= min_top1 and t5 >= min_top5
+    print(f"ASSERT top1>={min_top1} top5>={min_top5} -> {'pass' if ok else 'FAIL'}")
+    sys.exit(0 if ok else 1)

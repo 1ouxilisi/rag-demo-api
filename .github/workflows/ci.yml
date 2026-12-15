@@ -36,3 +36,22 @@ jobs:
           assert "answer" in d and d["mode"] in ("llm", "extractive", "gate"), d
           print("ok", body["instance"], body["paragraphs"], d["mode"])
           PY
+
+  retrieval:
+    # 纯 BM25 档跑全量评测：没有 embedding 也是确定性的，正好拿来卡检索质量回归。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Retrieval regression (BM25 only)
+        env:
+          EVAL_ASSERT: "1"
+          MIN_TOP1: "114"
+          MIN_TOP5: "155"
+          EMB_BASE: ""
+          EMB_MODEL: ""
+        run: python eval.py
