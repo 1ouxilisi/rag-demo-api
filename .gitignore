@@ -14,3 +14,6 @@ server.log
 server.err
 server.*
 *.log
+
+# 临时公网地址（每次重启隧道都会变，不入库）
+CURRENT_URL.txt

@@ -1,4 +1,4 @@
-# 一键拉起 RAG 服务 + 公网隧道（幂等，可重复执行）
+﻿# 一键拉起 RAG 服务 + 公网隧道（幂等，可重复执行）
 # 用法：powershell -ExecutionPolicy Bypass -File start-stack.ps1
 
 $root   = "C:\Users\ASUS\portfolio-real\deploy-api"
@@ -42,3 +42,9 @@ if (Test-Path $cfLog) {
 }
 Write-Output "local : http://127.0.0.1:$port"
 if ($url) { Write-Output "public: $url" } else { Write-Output "public: (未取到，查看 cloudflared\err.log)" }
+
+# 4) 把当前地址落到文件，方便随时查看（地址每次重启隧道会变）
+$urlFile = Join-Path $root "CURRENT_URL.txt"
+if ($url) {
+    Set-Content -LiteralPath $urlFile -Value "$url`r`n# 生成时间: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
+}
