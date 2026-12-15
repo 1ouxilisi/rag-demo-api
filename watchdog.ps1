@@ -22,6 +22,24 @@ function Test-Health {
     } catch { return $false }
 }
 
+function Invoke-Warmup {
+    # A restarted uvicorn leaves Ollama cold: the first real visitor would wait 20-30s.
+    # Fire one throwaway question so the model is back in VRAM before anyone arrives.
+    $body = '{"question":"\u4ee5\u592a\u5e01\u6700\u65b0\u4ef7\u683c"}'
+    $t0 = Get-Date
+    try {
+        $r = Invoke-WebRequest "http://127.0.0.1:$port/v1/ask" -Method Post -Body $body `
+            -ContentType "application/json" -TimeoutSec 180 -UseBasicParsing
+        $sec = [int]((Get-Date) - $t0).TotalSeconds
+        Write-Log "warmup: first answer in ${sec}s (status $($r.StatusCode))"
+        return $true
+    } catch {
+        $sec = [int]((Get-Date) - $t0).TotalSeconds
+        Write-Log "warmup: failed after ${sec}s - $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Start-Service {
     # kill a zombie listener on our port only (8000 belongs to wslrelay, never touch it)
     $listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
@@ -43,7 +61,7 @@ function Start-Service {
         -RedirectStandardOutput "$root\server.log" -RedirectStandardError "$root\server.err"
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 900
-        if (Test-Health) { Write-Log "service: restarted and healthy"; return $true }
+        if (Test-Health) { Write-Log "service: restarted and healthy"; Invoke-Warmup | Out-Null; return $true }
     }
     Write-Log "service: restart attempted, still unhealthy"
     return $false

@@ -174,6 +174,7 @@ $env:EMB_MODEL="BAAI/bge-m3"                   # 硅基流动没有 bge-small �
 - 单实例靠命名互斥量，重复启动只会打印 `another instance is already running`；启动后有 180 秒宽限期，避免和 `start-stack.ps1` 抢着起服务。
 - 开机自启：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\rag-watchdog.cmd`（和 `rag-demo.cmd` 并存，一个拉起、一个看护）。
 - 日志 `watchdog.log`（自动截断到最近 200 行）。实测：杀掉 uvicorn 后约 60–90 秒自动回到 `llm_status=ready`，隧道地址不变。
+- 重启后会**自动预热**：服务刚起来时 Ollama 是冷的，第一个真实访客要等 20–30 秒；watchdog 在 health 通过后立刻发一个内部问题（题面用 `\u` 转义，保持脚本纯 ASCII），把权重重新拉回显存，日志记 `warmup: first answer in Ns`。实测 19:53:33 恢复、19:53:34 预热完成（2 秒，模型仍在显存时）。
 
 ## 部署
 
