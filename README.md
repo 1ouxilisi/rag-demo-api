@@ -1,6 +1,6 @@
 # deploy-api · 可部署的检索问答内核（多实例）
 
-把 portfolio-real 的两个案例（中文实体抽取、带引用的知识库问答）做成一个**纯 Python 后端**，不携带任何模型权重，可部署到免费托管档。
+把 portfolio-real 的两个案例（中文实体抽取、带引用的知识库问答）做成一个**纯 Python 后端**：仓库里不带模型权重，生成和向量都走 OpenAI 兼容接口——可以指本机 Ollama，也可以指云端服务。
 
 同一个 `app.py` 可以跑多个垂直产品：换 `instances/<name>/` 下的语料与配置就是另一个实例，代码不动。默认实例 `portfolio` 使用内置 `rag/` 语料。
 
@@ -10,13 +10,13 @@
 
 - **地址是临时的**：走 Cloudflare quick tunnel，每次重启隧道都会换子域名。本机执行 `start-stack.ps1` 会重新拉起服务与隧道，并把当前地址写进 `CURRENT_URL.txt`。
 - **本机跑**：`python -m uvicorn app:app --port 8010`，打开 `http://127.0.0.1:8010`。
-- **当前档位**：演示环境未配生成模型（`llm_status=invalid`），回答是**抽取式**——直接返回语料原句，不改写。配好 `LLM_KEY` 后探活通过，600 秒内自动切成生成式，不用重启。
+- **当前档位**：`llm_status=ready`。8000 段语料 + bge-m3 向量 + 本机 `qwen-rag:8b`（Ollama）作答，单问约 1.1 秒，**全程不依赖云 Key**。模型没起来或探活失败时自动回退抽取式（只返回语料原句），不会硬编一个答案。
 
 ## 案例与指标
 
 - **实体抽取（CLUENER2020，10 类）**：Qwen2.5-1.5B-Instruct + LoRA（r=8，约 0.59% 可训练参数），3,000 条样本训练；120 条 dev 子集 F1 从 base 0.079 提升到 0.660（bootstrap 95% CI [0.596, 0.718]），JSON 合法率 86.7% → 100%。
-- **知识库问答（DuReader-robust，8,000 段）**：BM25 字符 n-gram + bge-small 向量混合检索，双条件门控拒答超纲问题，生成后做引用支撑校验；200 可答题 + 40 超纲题回归。
-- 本演示版把生成换成远端 OpenAI 兼容接口，检索、拒答、引用校验逻辑保留；后端纯 Python、不携带模型权重。
+- **知识库问答（DuReader-robust，8,000 段）**：BM25 字符 n-gram + bge-m3（1024 维）向量融合检索，两段式门控（BM25/向量初筛 + IDF 字面覆盖率补刀）拒答超纲，生成后做引用支撑校验。200 可答题 + 40 超纲题回归：top1 72.5%、top5 90.0%、超纲拒答 82.5%。
+- 生成走 OpenAI 兼容 Chat Completions——本机 Ollama 的 `qwen-rag:8b`，仓库不带权重；换成远端服务只改 `.env` 三行。
 
 > 口径：NER 结果为 120 条子集、单次训练/单次评测，属 demo 级，不是生产级；RAG 纯 BM25 降级档门控不可靠（超纲拦截弱），公开演示建议配齐远端 embedding 走混合检索，上线后用 `rag/questions.jsonl` 回归再调阈值。
 
@@ -24,10 +24,10 @@
 
 | 项 | 本地版（`../service`） | 本目录（API 版） |
 |---|---|---|
-| 检索 | BM25 + bge-small 向量混合 | 选配远端 embedding 做混合；未配回退纯 BM25 |
-| 生成 | 本地 Qwen2.5-1.5B + LoRA | 远端 OpenAI 兼容 Chat Completions |
-| 模型权重 | 3 GB 随机器 | 不带权重，向量走远端接口 |
-| 后端内存 | 数 GB | 数百 MB 内，可上免费档 |
+| 检索 | BM25 + bge-small 向量混合 | BM25 + bge-m3（1024 维）混合，可切远端 |
+| 生成 | 本地 Qwen2.5-1.5B + LoRA | OpenAI 兼容接口（本机 Qwen3-8B / 远端均可） |
+| 模型权重 | 3 GB 随机器 | 仓库不带；权重在 Ollama 模型库 |
+| 后端内存 | 数 GB | Python 侧数百 MB，模型内存由 Ollama 管 |
 | 保留能力 | — | 引用溯源、超纲拒答、引用支撑校验、JSON 兜底解析 |
 | 领域扩展 | 改代码 | 只加一个 `instances/<name>/` 目录，代码不动 |
 
