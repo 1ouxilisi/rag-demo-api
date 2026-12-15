@@ -66,3 +66,6 @@ $urlFile = Join-Path $root "CURRENT_URL.txt"
 if ($url) {
     Set-Content -LiteralPath $urlFile -Value "$url`r`n# generated at: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
 }
+# 5) sync the public url into the portfolio site repo (no-op when unchanged)
+$pub = Join-Path $root "publish-url.ps1"
+if (Test-Path $pub) { & $pub }
