@@ -25,3 +25,5 @@ CURRENT_URL.txt
 # 本地建模型时用的临时权重副本 / Modelfile（几个 GB，绝不入库）
 tmp-models/
 tmp-Modelfile*
+# ollama serve 的标准错误输出（start-ollama.ps1 生成）
+ollama.err

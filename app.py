@@ -495,17 +495,21 @@ def retrieve(q, qv=None, k=None, b=None):
     return [(CHUNKS[i], fused[i]) for i in order]
 
 
-def gated(q, qv=None, b=None):
+def gated(q, qv=None, b=None, top1_text=None):
     if b is None:
         b = bm25(q)
     if qv is None:
         qv = _query_vec(q)
+    weak = max(b) < BM25_TH
     if dense_ok() and qv is not None:
-        d = _cos(qv)
-        return max(b) < BM25_TH and max(d) < DENSE_TH
-    # 降级：无向量时，用词面覆盖率兜底，阈值偏保守（纯 BM25 拒答不可靠）。
-    top1 = CHUNKS[max(range(N), key=lambda i: b[i])]
-    return max(b) < BM25_TH and grams_cov(q, top1) < 0.5
+        weak = weak and max(_cos(qv)) < DENSE_TH
+    if weak:
+        return True
+    # 词面兜底：语义近但资料里没有答案的题，靠 top1 的 IDF 覆盖率再挡一次。
+    # 混合检索下这是补刀（向量阈值几乎挡不住跨领域的“近义题”），纯 BM25 档下是唯一信号。
+    if top1_text is None:
+        top1_text = retrieve(q, qv, k=1, b=b)[0][0]["text"]
+    return idf_cov(q, top1_text) < EX_COV_TH
 
 
 # ---------------- 远端 LLM（OpenAI 兼容） ----------------
@@ -673,7 +677,7 @@ def ask(req: AskReq, request: Request):
     qv = _query_vec(req.question)
     b = bm25(req.question)          # 只算一次 BM25，供检索与门控共用
     hits = retrieve(req.question, qv, b=b)
-    if gated(req.question, qv, b=b):
+    if gated(req.question, qv, b=b, top1_text=hits[0][0]["text"]):
         return {
             "answer": REFUSAL,
             "citations": [],

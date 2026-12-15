@@ -30,6 +30,9 @@ if (-not (Test-Path $models)) { New-Item -ItemType Directory -Force -Path $model
 $env:OLLAMA_MODELS = $models
 # Without this the model unloads after 5 idle minutes and the next visitor waits ~40 s.
 $env:OLLAMA_KEEP_ALIVE = "-1"
+# Keep the chat model and the embedding model resident at the same time; otherwise
+# loading bge-m3 evicts the 8B and every ask pays a cold start again.
+$env:OLLAMA_MAX_LOADED_MODELS = "2"
 Start-Process -FilePath $ollama -ArgumentList "serve" -WindowStyle Hidden `
     -RedirectStandardOutput "$PSScriptRoot\ollama.log" -RedirectStandardError "$PSScriptRoot\ollama.err"
 
