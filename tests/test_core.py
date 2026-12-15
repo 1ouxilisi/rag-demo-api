@@ -134,6 +134,19 @@ class TestClean(unittest.TestCase):
         self.assertEqual(app.clean(None), "")
 
 
+class TestStats(unittest.TestCase):
+    def test_record_then_snapshot(self):
+        before = app.stats()["asks"]
+        app._record({"mode": "gate", "refused": True, "latency_s": 0.01})
+        app._record({"mode": "llm", "refused": False, "latency_s": 0.50})
+        s = app.stats()
+        self.assertEqual(s["asks"], before + 2)
+        self.assertGreaterEqual(s["refused"], 1)
+        self.assertGreaterEqual(s["by_mode"].get("llm", 0), 1)
+        self.assertGreater(s["avg_latency_s"], 0)
+        self.assertEqual(s["scope"], "since process start; restart resets")
+
+
 class TestMeta(unittest.TestCase):
     def test_meta_matches_corpus(self):
         m = app.meta()

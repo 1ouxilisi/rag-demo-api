@@ -97,6 +97,7 @@ function fillAsk(q) {
 
 // 文案与示例输入随实例配置走：换 INSTANCE 不用改前端
 fetch('/meta').then(r => r.json()).then(m => {
+  window.__meta = m;   // 给自动化验收脚本一个“文案已到位”的信号
   if (m.title) { document.title = m.title; document.getElementById('h-title').textContent = m.title; }
   if (m.subtitle) document.getElementById('h-sub').textContent = m.subtitle;
 

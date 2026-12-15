@@ -592,6 +592,35 @@ def supports(ans, text):
     return difflib.SequenceMatcher(None, a, t).find_longest_match(0, len(a), 0, len(t)).size >= 8
 
 
+# ---------------- 运行计数（进程内，重启清零） ----------------
+# 不引 Prometheus，只记够用的几个量：问了多少、拒了多少、走哪条路、多慢。
+_STARTED = time.time()
+_STAT_LOCK = threading.Lock()
+_STATS = {
+    "asks": 0,
+    "answered": 0,
+    "refused": 0,
+    "extract_calls": 0,
+    "latency_sum": 0.0,
+    "latency_max": 0.0,
+    "by_mode": {},
+}
+
+
+def _record(out):
+    lat = float(out.get("latency_s") or 0.0)
+    mode = out.get("mode") or "unknown"
+    with _STAT_LOCK:
+        _STATS["asks"] += 1
+        _STATS["latency_sum"] += lat
+        _STATS["latency_max"] = max(_STATS["latency_max"], lat)
+        _STATS["by_mode"][mode] = _STATS["by_mode"].get(mode, 0) + 1
+        if out.get("refused"):
+            _STATS["refused"] += 1
+        else:
+            _STATS["answered"] += 1
+
+
 class ExtractReq(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
@@ -645,10 +674,32 @@ def health():
     }
 
 
+@app.get("/stats")
+def stats():
+    """只读的运行计数：作品集里展示“已经答过多少”，也方便自己看拒答比例。"""
+    with _STAT_LOCK:
+        snap = dict(_STATS, by_mode=dict(_STATS["by_mode"]))
+    asks = snap["asks"]
+    return {
+        "uptime_s": round(time.time() - _STARTED, 1),
+        "asks": asks,
+        "answered": snap["answered"],
+        "refused": snap["refused"],
+        "refusal_rate": round(snap["refused"] / asks, 3) if asks else 0.0,
+        "by_mode": snap["by_mode"],
+        "extract_calls": snap["extract_calls"],
+        "avg_latency_s": round(snap["latency_sum"] / asks, 3) if asks else 0.0,
+        "max_latency_s": round(snap["latency_max"], 3),
+        "scope": "since process start; restart resets",
+    }
+
+
 @app.post("/extract")
 @app.post("/v1/extract")
 def extract(req: ExtractReq, request: Request):
     _guard(request)
+    with _STAT_LOCK:
+        _STATS["extract_calls"] += 1
     t0 = time.time()
     if not llm_ready():
         return {"entities": {}, "raw": "", "mode": "unavailable",
@@ -669,9 +720,7 @@ def extract(req: ExtractReq, request: Request):
                 "latency_s": round(time.time() - t0, 3)}
 
 
-@app.post("/ask")
-@app.post("/v1/ask")
-def ask(req: AskReq, request: Request):
+def _answer(req: AskReq, request: Request):
     _guard(request)
     t0 = time.time()
     qv = _query_vec(req.question)
@@ -757,6 +806,14 @@ def ask(req: AskReq, request: Request):
         global _LLM_OK, _LLM_ERR, _LLM_CHECKED
         _LLM_OK, _LLM_ERR, _LLM_CHECKED = False, str(exc)[:160], time.time()
         return extractive("生成模型调用失败，已退回抽取式回答")
+
+
+@app.post("/ask")
+@app.post("/v1/ask")
+def ask(req: AskReq, request: Request):
+    out = _answer(req, request)
+    _record(out)
+    return out
 
 
 @app.get("/")

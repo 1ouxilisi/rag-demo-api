@@ -219,12 +219,24 @@ docker run -p 8010:8010 -e PORT=8010 rag-demo-api
 | GET | `/meta` | — | `{instance, title, subtitle, hero, examples, metrics, links, samples, refusal, paragraphs, llm}`（前端文案与首屏全部来源） |
 | POST | `/extract` | `{"text": "..."}` | `{entities, raw, mode, latency_s}` |
 | POST | `/ask` | `{"question": "..."}` | `{answer, citations, refused, mode, sources, latency_s}` |
+| GET | `/stats` | — | `{uptime_s, asks, answered, refused, refusal_rate, by_mode, extract_calls, avg_latency_s, max_latency_s}`（进程内计数，重启清零） |
 
 > `/ask` 的 `mode` 取 `llm` / `extractive` / `gate`，前端据此显示“生成式回答 / 抽取式原文 / 拒答”。
 
 > `/v1/extract`、`/v1/ask` 与上面两个路径等价，方便当正式 API 调；`/docs` 有自动生成的交互文档。
 > 设置 `API_KEYS` 后，POST 接口需带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`，否则 401；每 IP 每分钟超过 `RATE_PER_MIN`（默认 30）返回 429。
 > 模型未配置或远端调用失败时，两个推理接口返回 HTTP 200 + 兜底空结构，并带 `error` 简短提示，不抛出内部堆栈。入参非空且有长度上限（抽取 2000 字、提问 500 字），非法入参由 FastAPI 返回 422。
+
+**别人怎么调**：`examples/ask.py`（纯标准库）和 `examples/ask.mjs`（Node 18+ 自带 fetch，零依赖），改 `RAG_BASE` 指到当前地址即可，设了 `API_KEYS` 再加 `RAG_KEY`。
+
+```bash
+curl -s -X POST "$RAG_BASE/v1/ask" -H "Content-Type: application/json" \
+  -d '{"question":"爬行垫什么材质的好？"}'
+```
+
+想看服务被用了多少次：`curl -s "$RAG_BASE/stats"`，`by_mode` 直接给出生成式/抽取式/拒答各多少条。该接口只读、不含任何问题内容，按进程计数，重启清零。
+
+**手机端验收**：`python tools/mobile_check.py <url>` 用无头 Edge + CDP 把视口真设成 390×844（不是把桌面页截窄），等 `/meta` 文案到位后量 `scrollWidth` 与逐个元素的越界情况，并出全页截图 `docs/mobile-390.png`。退出码 0 才算过。
 
 ## 阈值与评测
 
