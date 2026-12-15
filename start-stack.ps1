@@ -1,0 +1,44 @@
+# 一键拉起 RAG 服务 + 公网隧道（幂等，可重复执行）
+# 用法：powershell -ExecutionPolicy Bypass -File start-stack.ps1
+
+$root   = "C:\Users\ASUS\portfolio-real\deploy-api"
+$python = "C:\Users\ASUS\qlora-demo\.venv\Scripts\python.exe"
+$cf     = "C:\Users\ASUS\cloudflared\cloudflared.exe"
+$cfLog  = "C:\Users\ASUS\cloudflared\err.log"
+$port   = 8010
+
+# 1) 服务进程
+$listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+if (-not $listen) {
+    Start-Process -FilePath $python `
+        -ArgumentList "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", "$port" `
+        -WorkingDirectory $root -WindowStyle Hidden `
+        -RedirectStandardOutput "$root\server.log" -RedirectStandardError "$root\server.err"
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 800
+        try { Invoke-WebRequest "http://127.0.0.1:$port/health" -TimeoutSec 2 -UseBasicParsing | Out-Null; break } catch {}
+    }
+    Write-Output "service: started"
+} else {
+    Write-Output "service: already running (pid $($listen[0].OwningProcess))"
+}
+
+# 2) 公网隧道
+if (-not (Get-Process cloudflared -ErrorAction SilentlyContinue)) {
+    Start-Process -FilePath $cf `
+        -ArgumentList "tunnel", "--url", "http://127.0.0.1:$port", "--no-autoupdate" -WindowStyle Hidden `
+        -RedirectStandardOutput "C:\Users\ASUS\cloudflared\out.log" -RedirectStandardError $cfLog
+    Start-Sleep -Seconds 12
+    Write-Output "tunnel: started"
+} else {
+    Write-Output "tunnel: already running"
+}
+
+# 3) 输出当前可访问地址
+$url = $null
+if (Test-Path $cfLog) {
+    $m = Select-String -Path $cfLog -Pattern "https://[a-z0-9-]+\.trycloudflare\.com" -ErrorAction SilentlyContinue | Select-Object -Last 1
+    if ($m) { $url = $m.Matches.Value }
+}
+Write-Output "local : http://127.0.0.1:$port"
+if ($url) { Write-Output "public: $url" } else { Write-Output "public: (未取到，查看 cloudflared\err.log)" }
