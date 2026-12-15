@@ -29,6 +29,7 @@ function Invoke-Warmup {
     $t0 = Get-Date
     try {
         $r = Invoke-WebRequest "http://127.0.0.1:$port/v1/ask" -Method Post -Body $body `
+            -Headers @{ "X-Warmup" = "1" } `
             -ContentType "application/json" -TimeoutSec 180 -UseBasicParsing
         $sec = [int]((Get-Date) - $t0).TotalSeconds
         Write-Log "warmup: first answer in ${sec}s (status $($r.StatusCode))"

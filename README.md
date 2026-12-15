@@ -235,7 +235,7 @@ curl -s -X POST "$RAG_BASE/v1/ask" -H "Content-Type: application/json" \
   -d '{"question":"爬行垫什么材质的好？"}'
 ```
 
-想看服务被用了多少次：`curl -s "$RAG_BASE/stats"`，`by_mode` 直接给出生成式/抽取式/拒答各多少条。该接口只读、不含任何问题内容，按进程计数，重启清零。
+想看服务被用了多少次：`curl -s "$RAG_BASE/stats"`，`by_mode` 直接给出生成式/抽取式/拒答各多少条。该接口只读、不含任何问题内容，按进程计数，重启清零；看护脚本的预热请求带 `X-Warmup: 1`，不计入，所以 `asks` 是真实访客数。
 
 **手机端验收**：`python tools/mobile_check.py <url>` 用无头 Edge + CDP 把视口真设成 390×844（不是把桌面页截窄），等 `/meta` 文案到位后量 `scrollWidth` 与逐个元素的越界情况，并出全页截图 `docs/mobile-390.png`。退出码 0 才算过。
 

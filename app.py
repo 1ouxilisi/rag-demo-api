@@ -812,7 +812,9 @@ def _answer(req: AskReq, request: Request):
 @app.post("/v1/ask")
 def ask(req: AskReq, request: Request):
     out = _answer(req, request)
-    _record(out)
+    # 看护脚本的预热请求带 X-Warmup: 1，不计入“答过多少”，免得指标虚高。
+    if request.headers.get("x-warmup") != "1":
+        _record(out)
     return out
 
 
