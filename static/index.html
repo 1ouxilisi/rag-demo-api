@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>RAG 问答 · 信息抽取演示</title>
+<meta name="description" content="检索问答内核：给定语料回答问题并给出原文出处，语料里没有的直接拒答。" />
 <style>
   :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --text:#e8ecf3; --muted:#8b94a6; --accent:#4d7cff; }
   * { box-sizing: border-box; }
@@ -11,7 +12,16 @@
          font:15px/1.65 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
   .wrap { max-width: 880px; margin: 0 auto; padding: 40px 20px 80px; }
   h1 { font-size: 22px; margin: 0 0 6px; }
-  .sub { color: var(--muted); font-size: 13px; margin-bottom: 28px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+  .hero { font-size: 15.5px; color:#cfd6e4; margin: 0 0 16px; padding:14px 16px;
+          background:#141821; border:1px solid var(--line); border-left:2px solid var(--accent); border-radius:8px; }
+  .metrics { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:18px; }
+  .metric { background:#141821; border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
+  .metric b { display:block; font-size:15px; } .metric span { color:var(--muted); font-size:11.5px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:22px; }
+  .chip { padding:6px 12px; border:1px solid var(--line); border-radius:99px; background:#141821;
+          color:#c8d0de; font-size:13px; cursor:pointer; }
+  .chip:hover { border-color:#3b4a6b; color:var(--text); }
   .tabs { display:flex; gap:8px; margin-bottom:18px; }
   .tab { padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:transparent;
          color:var(--muted); cursor:pointer; font-size:14px; }
@@ -31,12 +41,20 @@
   .pill { display:inline-block; font-size:11.5px; padding:2px 8px; border-radius:99px; margin-left:8px; }
   .ok { background:#12351f; color:#5fd38a; } .no { background:#3a1c1c; color:#ff9b9b; }
   .meta { color:var(--muted); font-size:12px; margin-top:8px; }
+  .foot { margin-top:34px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; }
+  .foot a { color:#8fb0ff; text-decoration:none; margin-right:14px; }
+  .foot a:hover { text-decoration:underline; }
+  @media (max-width:520px) { .wrap { padding:26px 14px 60px; } h1 { font-size:19px; } }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1 id="h-title">RAG 检索问答 · 信息抽取演示</h1>
-  <div class="sub" id="h-sub">BM25 检索 + 引用溯源 + 超纲拒答 + 引用支撑校验 ｜ 生成走 OpenAI 兼容远端模型 ｜ 纯 Python 后端，不携带模型权重</div>
+  <div class="sub" id="h-sub">BM25 检索 + 引用溯源 + 超纲拒答 ｜ 纯 Python 后端，不携带模型权重</div>
+
+  <div class="hero" id="hero" hidden></div>
+  <div class="metrics" id="metrics" hidden></div>
+  <div class="chips" id="chips" hidden></div>
 
   <div class="tabs">
     <div class="tab on" data-tab="extract">信息抽取 → JSON</div>
@@ -59,16 +77,49 @@
     <div id="s-ask"></div>
     <div class="meta" id="m-ask"></div>
   </div>
+
+  <div class="foot" id="foot">
+    <div id="foot-links"></div>
+    <div style="margin-top:8px">内核与领域无关：换掉 <code>instances/&lt;name&gt;/corpus.jsonl</code> 就是另一个垂直问答产品，代码不动。</div>
+  </div>
 </div>
 
 <script>
+function fillAsk(q) {
+  document.getElementById('t-ask').value = q;
+  document.querySelector('.tab[data-tab="ask"]').click();
+  document.getElementById('b-ask').click();
+}
+
 // 文案与示例输入随实例配置走：换 INSTANCE 不用改前端
 fetch('/meta').then(r => r.json()).then(m => {
   if (m.title) { document.title = m.title; document.getElementById('h-title').textContent = m.title; }
   if (m.subtitle) document.getElementById('h-sub').textContent = m.subtitle;
+
+  if (m.hero) {
+    const h = document.getElementById('hero');
+    h.textContent = m.hero; h.hidden = false;
+  }
+  if (Array.isArray(m.metrics) && m.metrics.length) {
+    const box = document.getElementById('metrics');
+    box.innerHTML = m.metrics.map(x => `<div class="metric"><b>${x.value}</b><span>${x.label}</span></div>`).join('');
+    box.hidden = false;
+  }
+  if (Array.isArray(m.examples) && m.examples.length) {
+    const box = document.getElementById('chips');
+    box.innerHTML = m.examples.map(q => `<div class="chip">${q}</div>`).join('');
+    box.querySelectorAll('.chip').forEach(el => el.onclick = () => fillAsk(el.textContent));
+    box.hidden = false;
+  }
+  if (Array.isArray(m.links) && m.links.length) {
+    document.getElementById('foot-links').innerHTML =
+      m.links.map(l => `<a href="${l.url}" target="_blank" rel="noopener">${l.label}</a>`).join('');
+  }
+
   const s = m.samples || {};
   if (s.extract) document.getElementById('t-extract').value = s.extract;
   if (s.ask) document.getElementById('t-ask').value = s.ask;
+
   // 没配生成模型：抽取页需要模型，直接标灰并把默认页切到问答（问答有抽取式兜底）
   if (m.llm === false) {
     const te = document.querySelector('.tab[data-tab="extract"]');
@@ -118,14 +169,14 @@ document.getElementById('b-ask').onclick = async () => {
     const d = await r.json();
     out.hidden = false;
     if (d.error || d.detail) {
-      out.innerHTML = `<b>${d.error || d.detail}</b>`;
+      out.innerHTML = `<b>${d.error || JSON.stringify(d.detail)}</b>`;
     } else {
       const pill = d.refused ? '<span class="pill no">拒答</span>' : '<span class="pill ok">已作答</span>';
       out.innerHTML = `<b>${d.answer}</b>${pill}` +
         (d.citations && d.citations.length ? `<div style="color:#8b94a6;margin-top:6px">引用：${d.citations.map(i => '[' + i + ']').join(' ')}</div>` : '');
     }
     src.innerHTML = (d.sources || []).map((s, i) =>
-      `<div class="src"><b>[${d.citations[i] ?? i + 1}]</b> ${s.pid}<br>${s.text}</div>`).join('');
+      `<div class="src"><b>[${(d.citations || [])[i] ?? i + 1}]</b> ${s.pid}<br>${s.text}</div>`).join('');
     const modeName = { llm: '生成式回答', extractive: '抽取式原文', gate: '拒答' }[d.mode] || '';
     document.getElementById('m-ask').textContent =
       (modeName ? `回答方式 ${modeName} ｜ ` : '') + `耗时 ${d.latency_s}s` + (d.note ? ` ｜ ${d.note}` : '');

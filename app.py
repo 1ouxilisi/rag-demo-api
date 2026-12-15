@@ -95,6 +95,11 @@ DEFAULT_CFG = {
     "dense_th": 0.55,
     "refusal": "未找到",
     "samples": {},
+    # 首屏用：一句定位、可点示例、指标条、页脚链接；缺省就不渲染
+    "hero": "",
+    "examples": [],
+    "metrics": [],
+    "links": [],
     "ask_sys": "",
     "ner_sys": "",
 }
@@ -599,6 +604,10 @@ def meta():
         "title": CFG["title"],
         "subtitle": CFG["subtitle"],
         "samples": CFG.get("samples") or {},
+        "hero": CFG.get("hero") or "",
+        "examples": CFG.get("examples") or [],
+        "metrics": CFG.get("metrics") or [],
+        "links": CFG.get("links") or [],
         "refusal": REFUSAL,
         "paragraphs": N,
         "llm": llm_ready(),

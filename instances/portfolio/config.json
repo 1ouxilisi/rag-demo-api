@@ -1,6 +1,23 @@
 {
-  "title": "RAG 检索问答 · 信息抽取演示",
-  "subtitle": "BM25 + 向量混合检索 · 引用溯源 · 超纲拒答 ｜ 生成走 OpenAI 兼容远端模型 ｜ 纯 Python 后端，不携带模型权重",
+  "title": "知识库问答 · 带出处，也敢说不知道",
+  "subtitle": "BM25 检索 · 引用溯源 · 超纲拒答 ｜ 纯 Python 后端，不携带模型权重",
+  "hero": "把一批文档变成能问答的接口。问语料里有的，它给答案并指出原句出处；问语料里没有的，它直接返回「未找到」，不会硬编一个答案给你。",
+  "examples": [
+    "爬行垫什么材质的好？",
+    "比特币哪一年诞生的？",
+    "长江全长多少公里？",
+    "量子计算机用什么制冷？"
+  ],
+  "metrics": [
+    { "label": "语料段落", "value": "8000" },
+    { "label": "检索", "value": "BM25 + 门控" },
+    { "label": "超纲拦截", "value": "80%" },
+    { "label": "响应", "value": "26 ms" }
+  ],
+  "links": [
+    { "label": "GitHub 源码", "url": "https://github.com/1ouxilisi/rag-demo-api" },
+    { "label": "接口文档", "url": "/docs" }
+  ],
   "corpus": "rag/corpus.jsonl",
   "questions": "rag/questions.jsonl",
   "vec": "rag/doc_vec.f32",
