@@ -26,6 +26,8 @@ if (Test-Port $port) {
 
 if (-not (Test-Path $models)) { New-Item -ItemType Directory -Force -Path $models | Out-Null }
 $env:OLLAMA_MODELS = $models
+# Without this the model unloads after 5 idle minutes and the next visitor waits ~40 s.
+$env:OLLAMA_KEEP_ALIVE = "-1"
 Start-Process -FilePath $ollama -ArgumentList "serve" -WindowStyle Hidden `
     -RedirectStandardOutput "$PSScriptRoot\ollama.log" -RedirectStandardError "$PSScriptRoot\ollama.err"
 

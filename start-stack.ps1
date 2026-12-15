@@ -29,13 +29,25 @@ if (-not $listen) {
     Write-Output "service: already running (pid $($listen[0].OwningProcess))"
 }
 
-# 2) 公网隧道
+# 2) 公网隧道（quick tunnel 偶发 429，重试几次）
 if (-not (Get-Process cloudflared -ErrorAction SilentlyContinue)) {
-    Start-Process -FilePath $cf `
-        -ArgumentList "tunnel", "--url", "http://127.0.0.1:$port", "--no-autoupdate" -WindowStyle Hidden `
-        -RedirectStandardOutput "C:\Users\ASUS\cloudflared\out.log" -RedirectStandardError $cfLog
-    Start-Sleep -Seconds 12
-    Write-Output "tunnel: started"
+    for ($try = 1; $try -le 3; $try++) {
+        Start-Process -FilePath $cf `
+            -ArgumentList "tunnel", "--url", "http://127.0.0.1:$port", "--no-autoupdate" -WindowStyle Hidden `
+            -RedirectStandardOutput "C:\Users\ASUS\cloudflared\out.log" -RedirectStandardError $cfLog
+        Start-Sleep -Seconds 12
+        if (Select-String -Path $cfLog -Pattern "https://[a-z0-9-]+\.trycloudflare\.com" -ErrorAction SilentlyContinue) {
+            Write-Output "tunnel: started"
+            break
+        }
+        Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        if ($try -lt 3) {
+            Write-Output "tunnel: attempt $try failed (quick tunnel rate limit), retrying in 45s"
+            Start-Sleep -Seconds 45
+        } else {
+            Write-Output "tunnel: failed after 3 tries, check C:\Users\ASUS\cloudflared\err.log"
+        }
+    }
 } else {
     Write-Output "tunnel: already running"
 }
@@ -52,5 +64,5 @@ if ($url) { Write-Output "public: $url" } else { Write-Output "public: (未取�
 # 4) 把当前地址落到文件，方便随时查看（地址每次重启隧道会变）
 $urlFile = Join-Path $root "CURRENT_URL.txt"
 if ($url) {
-    Set-Content -LiteralPath $urlFile -Value "$url`r`n# 生成时间: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
+    Set-Content -LiteralPath $urlFile -Value "$url`r`n# generated at: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
 }
