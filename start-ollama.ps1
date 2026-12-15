@@ -20,7 +20,9 @@ function Invoke-Warm {
 if (Test-Port $port) {
     try { Invoke-Warm 1 | Out-Null; Write-Output "llm: already warm"; exit 0 } catch {}
     # Port busy but the model does not answer: drop the listener and restart cleanly.
+    # The desktop tray app respawns `ollama serve` with its own (broken) model store, so take it down too.
     Get-Process ollama -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-Process "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 3
 }
 
