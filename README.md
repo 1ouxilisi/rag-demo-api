@@ -10,7 +10,7 @@
 
 - **地址是临时的**：走 Cloudflare quick tunnel，每次重启隧道都会换子域名。本机执行 `start-stack.ps1` 会重新拉起服务与隧道，并把当前地址写进 `CURRENT_URL.txt`。
 - **本机跑**：`python -m uvicorn app:app --port 8010`，打开 `http://127.0.0.1:8010`。
-- **当前档位**：`llm_status=ready`。8000 段语料 + bge-m3 向量 + 本机 `qwen-rag:8b`（Ollama）作答，单问约 1.1 秒，**全程不依赖云 Key**。模型没起来或探活失败时自动回退抽取式（只返回语料原句），不会硬编一个答案。
+- **当前档位**：`llm_status=ready`。8000 段语料 + bge-m3 向量 + 本机 `qwen-rag:8b`（Ollama）作答，单问 0.9–1.6 秒，**全程不依赖云 Key**。模型没起来或探活失败时自动回退抽取式（只返回语料原句），不会硬编一个答案。
 
 ## 案例与指标
 
