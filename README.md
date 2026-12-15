@@ -165,6 +165,16 @@ $env:EMB_MODEL="BAAI/bge-m3"                   # 硅基流动没有 bge-small �
 - 缓存里有模型名，换了 `EMB_MODEL` 会自动失效并重新编码，不会拿错的向量硬算。
 - 向量预热默认在后台线程跑，端口先起来；`EMB_WARMUP=sync` 可改成启动时同步编码（评测更稳，但托管平台可能判部署超时）。
 
+### 自愈：watchdog.ps1（本机长期挂着的场景）
+
+服务是被人点开的链接，挂了没人知道，所以要有人盯着：
+
+- `watchdog.ps1` 每 30 秒打一次 `/health`，连续两次失败就重启 uvicorn（只杀 8010 上的 python，8000 的 wslrelay 永远不碰）；探活要求返回 `"ok": true`，不是只要 TCP 通。
+- 隧道那头：`cloudflared` 进程不在时，自动跑 `retry-tunnel.ps1` 拿新地址，再调 `publish-url.ps1` 把新地址推回作品集站点。
+- 单实例靠命名互斥量，重复启动只会打印 `another instance is already running`；启动后有 180 秒宽限期，避免和 `start-stack.ps1` 抢着起服务。
+- 开机自启：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\rag-watchdog.cmd`（和 `rag-demo.cmd` 并存，一个拉起、一个看护）。
+- 日志 `watchdog.log`（自动截断到最近 200 行）。实测：杀掉 uvicorn 后约 60–90 秒自动回到 `llm_status=ready`，隧道地址不变。
+
 ## 部署
 
 三条路，按「有没有卡/域名」选：
