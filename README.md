@@ -82,6 +82,26 @@ $env:INSTANCE="wenlv"
 
 所以**公网部署不再被 Key 卡住**：先上线跑抽取式，Key 修好后自动升级为生成式。
 
+### 不收 Key 的生成式：本机 Ollama
+
+不想用云端 Key，就把生成放在本机 GPU 上跑，接口完全一样（OpenAI 兼容）：
+
+```powershell
+# 1) 用本地 GGUF 建一个带 ChatML 模板的模型（Qwen2.5/Qwen3 都是 ChatML）
+ollama create qwen-rag:8b -f Modelfile      # Modelfile: FROM ...gguf + TEMPLATE + stop 标记
+# 2) .env 里改三行
+LLM_BASE=http://127.0.0.1:11434/v1
+LLM_KEY=ollama-local                        # 本地不校验，随便填
+LLM_MODEL=qwen-rag:8b
+```
+
+两个必须踩准的坑：
+
+- **Qwen3 要关思考**：不关的话 `max_tokens=64` 全被 `thinking` 吃掉，`content` 返回空，解析失败会被判成“未找到”。在这类模型上给 system prompt 末尾加 `/no_think` 即可（`instances/*/config.json` 的 `ask_sys` 可覆盖）。
+- **冷启动比探活超时还长**：8B 首次加载约 40–60 秒，超过 20 秒探活阈值就会被判 `invalid` 并降级。`start-ollama.ps1` 会先把模型拉热（`keep_alive=-1` 常驻显存）再启动服务，`start-stack.ps1` 已自动调用。
+
+实测（RTX 5060 Laptop 8G / qwen3-8b / 4096 ctx）：单问 0.9–1.7 s，答案必须是语料原句或短语，引用仍要过支撑校验，所以它不会自由发挥。
+
 ## 目录结构
 
 ```

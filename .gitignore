@@ -18,3 +18,10 @@ server.*
 
 # 临时公网地址（每次重启隧道都会变，不入库）
 CURRENT_URL.txt
+
+# .env 的时间戳备份
+.env.bak*
+
+# 本地建模型时用的临时权重副本 / Modelfile（几个 GB，绝不入库）
+tmp-models/
+tmp-Modelfile*

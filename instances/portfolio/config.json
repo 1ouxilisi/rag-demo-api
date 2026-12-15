@@ -1,6 +1,6 @@
 {
   "title": "知识库问答 · 带出处，也敢说不知道",
-  "subtitle": "BM25 检索 · 引用溯源 · 超纲拒答 ｜ 纯 Python 后端，不携带模型权重",
+  "subtitle": "BM25 检索 · 引用溯源 · 超纲拒答 ｜ 后端纯 Python，生成走 OpenAI 兼容接口（本机 8B）",
   "hero": "把一批文档变成能问答的接口。问语料里有的，它给答案并指出原句出处；问语料里没有的，它直接返回「未找到」，不会硬编一个答案给你。",
   "examples": [
     "爬行垫什么材质的好？",
@@ -9,14 +9,32 @@
     "量子计算机用什么制冷？"
   ],
   "metrics": [
-    { "label": "语料段落", "value": "8000" },
-    { "label": "检索", "value": "BM25 + 门控" },
-    { "label": "超纲拦截", "value": "80%" },
-    { "label": "响应", "value": "26 ms" }
+    {
+      "label": "语料段落",
+      "value": "8000"
+    },
+    {
+      "label": "检索",
+      "value": "BM25 + 门控"
+    },
+    {
+      "label": "超纲拦截",
+      "value": "80%"
+    },
+    {
+      "label": "响应",
+      "value": "1.3 s"
+    }
   ],
   "links": [
-    { "label": "GitHub 源码", "url": "https://github.com/1ouxilisi/rag-demo-api" },
-    { "label": "接口文档", "url": "/docs" }
+    {
+      "label": "GitHub 源码",
+      "url": "https://github.com/1ouxilisi/rag-demo-api"
+    },
+    {
+      "label": "接口文档",
+      "url": "/docs"
+    }
   ],
   "corpus": "rag/corpus.jsonl",
   "questions": "rag/questions.jsonl",
@@ -31,5 +49,6 @@
   "samples": {
     "extract": "浙商银行企业信贷部叶老桂博士则从另一个角度对五道门槛进行了解读。",
     "ask": "爬行垫什么材质的好？"
-  }
+  },
+  "ask_sys": "你是检索问答助手。只能依据【资料】回答，答案必须是资料中的原句或短语。用 citations 给出依据的资料编号；资料里没有答案就写“未找到”。只输出 JSON：{\"answer\": \"...\", \"citations\": [1]} /no_think"
 }

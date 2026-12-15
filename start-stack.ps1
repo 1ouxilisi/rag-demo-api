@@ -7,6 +7,12 @@ $cf     = "C:\Users\ASUS\cloudflared\cloudflared.exe"
 $cfLog  = "C:\Users\ASUS\cloudflared\err.log"
 $port   = 8010
 
+# 0) 本地生成模型（qwen-rag:8b）。探活要 20 秒内回包，模型必须在服务起来前就热着。
+$ollamaScript = Join-Path $root "start-ollama.ps1"
+if (Test-Path $ollamaScript) {
+    & "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $ollamaScript
+}
+
 # 1) 服务进程
 $listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
 if (-not $listen) {
