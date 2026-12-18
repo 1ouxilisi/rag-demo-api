@@ -42,9 +42,9 @@ def split_sentences(text):
 
 
 def chunk_paragraphs(raw, max_chars):
-    """先丢掉标题行（当分隔符用，避免标题文字被并进正文造成重复），
+    """标题行保留成一小段“主题词”，和后面的正文并进同一段：
+    文档问答里标题常常是唯一的检索线索（Render、watchdog、向量缓存），删掉等于自断线索。
     再空行切段 → 短段合并 → 超长段按句子二次切分。"""
-    raw = re.sub(r"(?m)^\s{0,3}#{1,6}.*$", "", raw)
     blocks = [b.strip() for b in re.split(r"\n\s*\n", raw) if b.strip()]
     out, buf = [], ""
     for b in blocks:
