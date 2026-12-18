@@ -54,8 +54,18 @@ $env:INSTANCE="wenlv"
 
 - 实例目录里缺哪个文件就退回根目录：只放 `corpus.jsonl` 也能跑，前端还用根目录的 `static/index.html`。
 - 前端启动时读 `/meta` 拿标题、副标题、示例输入，**换实例不用改前端代码**。
-- 每个实例的向量缓存必须各存各的（`doc_vec.f32` 在实例目录内），模型名与段数变化会自动失效重算。
+- 每个实例的向量缓存必须各存各的（`doc_vec.f32` 在实例目录内），模型名与段数变化会自动失效重算。写缓存**永远写实例目录**；只有读的时候，实例里没有、根目录 `rag/doc_vec.f32` 存在，才回退用根目录那份（兼容默认实例还没迁移的旧布局）。
 - 字段说明见 `instances/README.md`。
+- **仓库自带两个开箱实例**：`portfolio`（`INSTANCE` 不填就是它，8000 段）与 `selfdoc`（把 `README.md`、`instances/README.md`、`docs/上线执行清单.md` 三份仓库文档转成 70 段，问这个项目自己的事）。`--src` 可以一次给多份资料，同名文件自动加目录前缀消歧（`README.md` 与 `instances/README.md` → `README-n` / `instances-README-n`）：
+
+```powershell
+.venv\Scripts\python build_corpus.py --src README.md instances/README.md docs/上线执行清单.md --out instances\selfdoc\corpus.jsonl
+$env:INSTANCE="selfdoc"
+.venv\Scripts\uvicorn app:app --host 127.0.0.1 --port 8010
+# 不配任何模型也能跑（纯 BM25 + 抽取式原句）：自测 14 可答 + 6 超纲 → top1 7 / top5 11 / 放行 9（实际作答 7）、超纲拦截 6/6
+```
+
+- 注意 `.env` 里的 `BM25_TH` / `DENSE_TH` / `EX_COV_TH` 是进程级环境变量，优先级高于实例 `config.json` 的同名字段；本机 `.env` 是按 portfolio 标的。换实例想用实例自己的阈值，启动前先把这几个变量清空或直接改 env。
 
 ### 关于检索档位（实测）
 
@@ -255,7 +265,7 @@ curl -s -X POST "$RAG_BASE/v1/ask" -H "Content-Type: application/json" \
 - 引用校验：答案必须能在段落中找到原句、或数字全部命中、或最长公共片段 ≥ 8 字符；不满足的引用会被剔除，避免把无关段落挂上来。
 - 数字核查：`eval_numbers.py` 直接打 `/v1/ask`，把答案里的数字和它自己给的引用段落逐条比对。2026-12-15 抽 40 题（seed 7）：35 题作答、12 题答案含数字，**全部能在引用段落里找到，0 例外**。样本不大，但这个脚本可以随时重跑，不靠人记。
 - CI 不只冒烟：`.github/workflows/ci.yml` 的 `retrieval` job 用纯 BM25 档跑 240 题，`EVAL_ASSERT=1` + `MIN_TOP1=114 / MIN_TOP5=155`，掉到基线以下直接红。BM25 是确定性的，所以这两个数是硬阈值，不是估计。
-- 单测锁产品特征：`python -m unittest discover -s tests -v`，26 条、约 0.3 秒、不联网。覆盖分词、BM25 top1 锚点、门控该拒/该答（含阈值翻转）、IDF 覆盖率、引用支撑判定、JSON 兜底解析、`/stats` 计数与跨重启落盘/坏文件回退、`/meta` 与 `/health` 字段。改检索或门控先跑这个，再跑 `eval.py` 看整体指标。
+- 单测锁产品特征：`python -m unittest discover -s tests -v`，30 条、约 1.2 秒、不联网。覆盖分词、BM25 top1 锚点、门控该拒/该答（含阈值翻转）、IDF 覆盖率、引用支撑判定、JSON 兜底解析、`/stats` 计数与跨重启落盘/坏文件回退、`/meta` 与 `/health` 字段、多实例切换与配置/路径回退、向量缓存读写隔离。改检索或门控先跑这个，再跑 `eval.py` 看整体指标。
 - 算力被抢占时的表现：8B 和 bge-m3 都跑在本机 GPU 上，别的任务把显存/算力占满时，生成会超时并熔断到抽取式；查询 embedding 另有 `EMB_QUERY_TIMEOUT`（默认 5 秒），超时这一次退回纯 BM25。2026-12-15 实测：同机另一会话把 GPU 打到 95% 时，请求从 60 秒超时降到 1–5 秒内返回，代价是答案降级为语料原句。
 
 ## 安全与合规

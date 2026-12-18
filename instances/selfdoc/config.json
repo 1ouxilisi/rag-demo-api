@@ -1,0 +1,53 @@
+{
+  "title": "仓库说明书 · 问就能用",
+  "subtitle": "示例二：同一份 app.py，一行代码没改，只把语料换成 README / 上线清单 / 实例说明 —— 文档问答实例 selfdoc",
+  "hero": "这个实例只换了一份语料：本仓库的三份文档（README.md、instances/README.md、docs/上线执行清单.md）被 build_corpus.py 切成 70 段。问看护、门控、部署这些文档里写过的事，它从原文里找答案并标出来源；文档里没写的，照旧说「文档里没有」。不配任何模型也能跑（纯 BM25 + 抽取式原句），配齐 EMB_*/LLM_* 自动升级成混合检索 + 生成式回答。",
+  "examples": [
+    "为什么说向量相似度当不了拒答门控？",
+    "公网地址为什么每次重启都会换？",
+    "免费档多久会休眠？",
+    "埃菲尔铁塔有多高？"
+  ],
+  "metrics": [
+    {
+      "label": "语料段落",
+      "value": "70"
+    },
+    {
+      "label": "资料来源",
+      "value": "3 份仓库文档"
+    },
+    {
+      "label": "代码改动",
+      "value": "0 行"
+    },
+    {
+      "label": "超纲题",
+      "value": "直接拒答"
+    }
+  ],
+  "links": [
+    {
+      "label": "GitHub 源码",
+      "url": "https://github.com/1ouxilisi/rag-demo-api"
+    },
+    {
+      "label": "接口文档",
+      "url": "/docs"
+    }
+  ],
+  "corpus": "corpus.jsonl",
+  "questions": "questions.jsonl",
+  "vec": "doc_vec.f32",
+  "static": "static/index.html",
+  "top_k": 5,
+  "w_bm25": 0.45,
+  "w_dense": 0.55,
+  "bm25_th": 20,
+  "dense_th": 0.55,
+  "refusal": "文档里没有",
+  "samples": {
+    "extract": "watchdog.ps1 每 30 秒打一次 /health，连续两次失败就重启 uvicorn。",
+    "ask": "免费档多久会休眠？"
+  }
+}

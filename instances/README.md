@@ -35,3 +35,19 @@
 - 实例目录里的文件名优先于根目录，所以可以只覆盖一部分（比如只放 `corpus.jsonl`，前端仍用根目录的）。
 - 不同实例的语料不同，向量缓存**必须**分开放在各自目录里，模型或段数一变缓存会自动失效重算。
 - `_template` 里的语料是占位文本，别拿它当产品上线。
+
+## 自带的两个实例
+
+| 目录 | 语料 | 说明 |
+| --- | --- | --- |
+| `portfolio/` | `rag/corpus.jsonl`（8000 段 DuReader） | 默认实例，`INSTANCE` 不填就是它；向量缓存 `rag/doc_vec.f32` |
+| `selfdoc/` | `corpus.jsonl`（70 段，三份仓库文档转的） | 示例二：文档问答。不配任何模型也能跑（纯 BM25 + 抽取式原句） |
+
+`selfdoc` 的语料随时可重建（多份资料空格隔开一起传给 `--src`；同名文件会自动变成 `README-n` / `instances-README-n`）：
+
+    python build_corpus.py --src README.md instances/README.md docs/上线执行清单.md --out instances/selfdoc/corpus.jsonl
+
+两点坑：
+
+- 根目录 `.env` 里的 `BM25_TH` / `DENSE_TH` / `EX_COV_TH` 是进程级环境变量，会盖过实例 `config.json` 的同名字段；想按实例调阈值，启动前先把这几个变量清空。
+- 向量缓存读可以回退根目录旧文件，但写永远写实例目录（`instances/<name>/`），新实例不会盖掉默认实例的 31 MB 缓存。

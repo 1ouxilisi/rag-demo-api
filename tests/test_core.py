@@ -5,6 +5,7 @@ CI 的 unit job 用同一命令；这里把 LLM/EMB 全置空，走纯 BM25 档�
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,9 @@ import unittest
 # 必须在 import app 之前：把模型相关配置清空，避免单测去连本机 Ollama 或远端接口。
 for _k in ("EMB_BASE", "EMB_MODEL", "EMB_KEY", "LLM_BASE", "LLM_KEY", "LLM_MODEL"):
     os.environ[_k] = ""
+# 单测锚定默认实例：shell 里残留的 INSTANCE（比如刚跑完 selfdoc）不该改变断言；
+# 多实例切换由 TestInstances 里另起子进程验证。
+os.environ["INSTANCE"] = "portfolio"
 # 统计文件也指到临时目录：单测里 _record 会写盘，绝不能污染仓库根目录（或本机正在跑的计数）。
 os.environ["STATS_FILE"] = os.path.join(tempfile.mkdtemp(prefix="rag-stats-"), "stats_total.json")
 
@@ -192,6 +196,95 @@ class TestMeta(unittest.TestCase):
         self.assertEqual(h["paragraphs"], app.N)
         self.assertIn(h["answer_mode"], ("llm", "extractive"))
         self.assertEqual(h["dense_status"], "off")
+
+
+class TestInstances(unittest.TestCase):
+    """多实例：示例二 selfdoc 只换语料 + 配置，app.py 不改一行。"""
+
+    def test_selfdoc_files(self):
+        inst = os.path.join(ROOT, "instances", "selfdoc")
+        with open(os.path.join(inst, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        with open(os.path.join(inst, "corpus.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(l) for l in f if l.strip()]
+        self.assertEqual(len(rows), 70)
+        self.assertEqual(len({r["pid"] for r in rows}), len(rows))   # pid 不许撞
+        self.assertEqual(cfg["title"], "仓库说明书 · 问就能用")
+        self.assertEqual(cfg["refusal"], "文档里没有")
+        self.assertEqual(len(cfg["examples"]), 4)
+        with open(os.path.join(inst, "questions.jsonl"), encoding="utf-8") as f:
+            qs = [json.loads(l) for l in f if l.strip()]
+        pids = {r["pid"] for r in rows}
+        for q in qs:
+            self.assertTrue(q["gold_pid"] == "" or q["gold_pid"] in pids, q)
+
+    def test_switch_instance_by_env(self):
+        """子进程里 INSTANCE=selfdoc 跑一遍 app：段数、标题、拒答话术全跟着换。"""
+        script = (
+            "import json,sys;sys.path.insert(0,%r);import app;"
+            "q1='watchdog 多久检查一次？';q2='埃菲尔铁塔有多高？';"
+            "print(json.dumps({'instance':app.INSTANCE,'n':app.N,'title':app.CFG['title'],"
+            "'refusal':app.REFUSAL,'examples':len(app.CFG.get('examples') or []),"
+            "'gate_in':app.gated(q1,None,b=app.bm25(q1)),"
+            "'gate_ood':app.gated(q2,None,b=app.bm25(q2)),"
+            "'dense':app.dense_status()}))"
+        ) % ROOT
+        env = dict(os.environ)
+        env["INSTANCE"] = "selfdoc"
+        for k in ("BM25_TH", "DENSE_TH", "EX_COV_TH"):   # 让实例配置说话，不吃本机 .env
+            env[k] = ""
+        out = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr[-600:])
+        d = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual(d["instance"], "selfdoc")
+        self.assertEqual(d["n"], 70)
+        self.assertEqual(d["title"], "仓库说明书 · 问就能用")
+        self.assertEqual(d["refusal"], "文档里没有")
+        self.assertEqual(d["examples"], 4)
+        self.assertEqual(d["dense"], "off")
+        self.assertFalse(d["gate_in"])     # 语料里有 → 放行
+        self.assertTrue(d["gate_ood"])     # 语料里没有 → 拒答
+
+    def test_vec_cache_isolation(self):
+        """新实例的向量缓存只写实例目录：读可回退根目录旧缓存，写绝不盖根目录。"""
+        with tempfile.TemporaryDirectory() as td:
+            base = os.path.join(td, "repo")
+            inst = os.path.join(base, "instances", "xx")
+            os.makedirs(os.path.join(base, "rag"))
+            os.makedirs(inst)
+            root_vec = os.path.join(base, "rag", "doc_vec.f32")
+            with open(root_vec, "wb") as f:
+                f.write(b"x")
+            # 模板默认 vec 名：实例、根目录都没有同名文件 → 读、写都指向实例目录
+            self.assertEqual(app._vec_targets("doc_vec.f32", inst, base),
+                             (os.path.join(inst, "doc_vec.f32"), os.path.join(inst, "doc_vec.f32")))
+            # 新实例照抄默认配置的 rag/doc_vec.f32：读回退根目录旧缓存，写仍落实例目录
+            self.assertEqual(app._vec_targets("rag/doc_vec.f32", inst, base),
+                             (root_vec, os.path.join(inst, "rag", "doc_vec.f32")))
+            # 实例自己已有缓存 → 读实例、写实例
+            os.makedirs(os.path.join(inst, "rag"))
+            inst_vec = os.path.join(inst, "rag", "doc_vec.f32")
+            with open(inst_vec, "wb") as f:
+                f.write(b"y")
+            self.assertEqual(app._vec_targets("rag/doc_vec.f32", inst, base), (inst_vec, inst_vec))
+
+    def test_instance_path_and_cfg_override(self):
+        old_dir = app.INST_DIR
+        try:
+            app.INST_DIR = os.path.join(ROOT, "instances", "selfdoc")
+            # 实例目录有的文件优先
+            self.assertEqual(os.path.normcase(app._path("corpus.jsonl")),
+                             os.path.normcase(os.path.join(app.INST_DIR, "corpus.jsonl")))
+            # 实例目录没放的文件回退到项目根
+            self.assertEqual(os.path.normcase(app._path("static/index.html")),
+                             os.path.normcase(os.path.join(ROOT, "static", "index.html")))
+            cfg = app._load_cfg()
+            self.assertEqual(cfg["title"], "仓库说明书 · 问就能用")
+            self.assertEqual(cfg["questions"], "questions.jsonl")
+            self.assertEqual(cfg["refusal"], "文档里没有")
+        finally:
+            app.INST_DIR = old_dir
 
 
 if __name__ == "__main__":

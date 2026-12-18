@@ -346,21 +346,41 @@ _VEC_ERROR = ""
 _SUMPROD = hasattr(math, "sumprod")   # Python 3.12+ 的 C 实现点积，比生成器快数倍
 
 # 向量缓存：首次编码后落盘（约 32 MB），之后冷启动直接读文件，省掉 2–5 分钟远端编码。
-# 缓存放实例目录（不同实例语料不同，不能混用）。
-VEC_FILE = os.environ.get("VEC_FILE") or _path(CFG["vec"])
+# 缓存属于实例（不同实例语料不同，不能混用）。读可以回退到根目录的旧缓存（兼容默认实例
+# 还没迁移的情况），但**写永远写进实例目录**——否则新实例首次编码会盖掉根目录里
+# 默认实例那份 31 MB 的 rag/doc_vec.f32。
+def _vec_targets(rel, inst_dir, base):
+    """返回 (读路径, 写路径)。VEC_FILE 环境变量可整体覆盖（托管平台/测试用）。"""
+    rel = rel or "doc_vec.f32"
+    if os.path.isabs(rel):
+        return rel, rel
+    inst = os.path.normpath(os.path.join(inst_dir, rel))
+    root = os.path.normpath(os.path.join(base, rel))
+    if os.path.exists(inst) or root == inst or not os.path.exists(root):
+        return inst, inst
+    return root, inst
+
+
+if os.environ.get("VEC_FILE"):
+    VEC_FILE = VEC_SAVE_FILE = os.environ["VEC_FILE"]
+else:
+    VEC_FILE, VEC_SAVE_FILE = _vec_targets(CFG["vec"], INST_DIR, BASE)
 
 
 def _save_vec(vecs, dim):
     try:
-        tmp = VEC_FILE + ".tmp"
+        d = os.path.dirname(os.path.abspath(VEC_SAVE_FILE))
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = VEC_SAVE_FILE + ".tmp"
         with open(tmp, "wb") as f:
             m = EMB_MODEL.encode("utf-8")
             f.write(struct.pack("<IIH", len(vecs), dim, len(m)))
             f.write(m)
             for a in vecs:
                 f.write(a.tobytes())
-        os.replace(tmp, VEC_FILE)
-        print(f"向量缓存已写入 {VEC_FILE}", flush=True)
+        os.replace(tmp, VEC_SAVE_FILE)
+        print(f"向量缓存已写入 {VEC_SAVE_FILE}", flush=True)
     except Exception as exc:  # 只读文件系统等：缓存失败不影响服务
         print(f"[warn] 向量缓存写入失败：{exc}", flush=True)
 

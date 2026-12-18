@@ -4,11 +4,13 @@
 用法（在 deploy-api 目录下）：
     python build_corpus.py --src D:\\资料\\瑞丽文旅 --out instances/wenlv/corpus.jsonl
     python build_corpus.py --src 资料.md --out instances/wenlv/corpus.jsonl --max-chars 400
+    python build_corpus.py --src README.md docs/清单.md --out instances/selfdoc/corpus.jsonl  # 一次给多份
 
 规则：
   - 按空行切段，过短的段落与下一段合并，超过 max_chars 的再按句号切
   - 轻度清洗 Markdown 记号（标题井号、代码围栏、图片、链接地址保留文字）
-  - pid 形如 "<文件名>-<序号>"，同一份资料重建时序号稳定（按文件名排序后编号）
+  - pid 形如 "<文件名>-<序号>"，同一份资料重建时序号稳定（按文件名排序后编号）；
+    多份资料里出现同名文件（如 README.md 与 instances/README.md）时，后出现的加目录名前缀（instances-README-1）
   - 输出 UTF-8 JSONL，每行 {"pid","text","source"}
 
 注意：语料决定产品上限。要保证每个段落能独立读懂，别把整篇长文塞成一段。
@@ -94,24 +96,41 @@ def iter_files(src):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--src", required=True, help="资料文件或目录（递归 .md/.txt）")
+    ap.add_argument("--src", required=True, nargs="+", help="资料文件或目录（递归 .md/.txt），可一次给多个")
     ap.add_argument("--out", required=True, help="输出 corpus.jsonl 路径")
     ap.add_argument("--max-chars", type=int, default=400, help="单段上限，默认 400")
     args = ap.parse_args()
 
-    files = iter_files(args.src)
+    files = []
+    for s in args.src:
+        files.extend(iter_files(s))
+    files = list(dict.fromkeys(files))          # 多份输入有重叠目录时去重，避免 pid 重复
     if not files:
         print("没有找到 .md/.txt 文件", file=sys.stderr)
         return 1
 
+    def _src_label(path):
+        try:
+            return os.path.relpath(path, os.getcwd()).replace("\\", "/")
+        except ValueError:                     # 跨盘符时相对路径不可用
+            return os.path.basename(path)
+
     rows = []
+    used_stems = set()
     for path in files:
         stem = os.path.splitext(os.path.basename(path))[0]
+        if stem in used_stems:                     # 同名文件：用目录名消歧
+            parent = os.path.basename(os.path.dirname(os.path.abspath(path)))
+            cand, n = f"{parent}-{stem}", 2
+            while cand in used_stems:
+                cand, n = f"{parent}-{stem}-{n}", n + 1
+            stem = cand
+        used_stems.add(stem)
         with open(path, encoding="utf-8-sig", errors="ignore") as f:
             raw = f.read()
         chunks = chunk_paragraphs(raw, args.max_chars)
         for i, c in enumerate(chunks, 1):
-            rows.append({"pid": f"{stem}-{i}", "text": c, "source": os.path.relpath(path, os.path.dirname(args.src) or ".")})
+            rows.append({"pid": f"{stem}-{i}", "text": c, "source": _src_label(path)})
         print(f"{stem}: {len(chunks)} 段")
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
