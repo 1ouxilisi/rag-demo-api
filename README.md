@@ -127,8 +127,10 @@ LLM_MODEL=qwen-rag:8b
 
 两个必须踩准的坑：
 
-- **Qwen3 要关思考**：不关的话 `max_tokens=64` 全被 `thinking` 吃掉，`content` 返回空，解析失败会被判成“未找到”。在这类模型上给 system prompt 末尾加 `/no_think` 即可（`instances/*/config.json` 的 `ask_sys` 可覆盖）。
+- **Qwen3 要关思考**：不关的话 `max_tokens=64` 全被 `thinking` 吃掉，`content` 返回空，解析失败会被判成“未找到”。在这类模型上给 system prompt 末尾加 `/no_think` 即可（`instances/*/config.json` 的 `ask_sys` 可覆盖）。更彻底的做法是下面这条。
 - **冷启动比探活超时还长**：8B 首次加载约 40–60 秒，超过 20 秒探活阈值就会被判 `invalid` 并降级。`start-ollama.ps1` 会先把模型拉热（`keep_alive=-1` 常驻显存）再启动服务，`start-stack.ps1` 已自动调用。
+
+**本机跑就加一行 `LLM_NATIVE=1`**：Ollama 的 `/v1` 兼容层不认 `think:false`，思考型模型会把 token 烧在推理上。同一句自测里，`/v1` 花 14 秒、`content` 还是空串；改走原生 `/api/chat` 并带 `think:false`，0.8 秒就出正文。开关打开后问答改走原生接口，公网实测：portfolio 49 s → 9 s、selfdoc 121 s → 17 s，而且不再出现“其实能答却回一句文档里没有”。
 
 实测（RTX 5060 Laptop 8G / qwen3-8b / 4096 ctx）：单问 0.9–1.7 s，答案必须是语料原句或短语，引用仍要过支撑校验，所以它不会自由发挥。
 

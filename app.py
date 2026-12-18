@@ -547,20 +547,42 @@ def gated(q, qv=None, b=None, top1_text=None):
     return idf_cov(q, top1_text) < EX_COV_TH
 
 
-# ---------------- 远端 LLM（OpenAI 兼容） ----------------
+# ---------------- 远端 LLM（OpenAI 兼容 / Ollama 原生） ----------------
+# 本机 Ollama 的 /v1 兼容层不认 think:false，思考型模型会把额度烧在推理上：
+# 同一句话走原生 /api/chat 关掉思考是 0.8 秒出正文，走 /v1 要十几秒还可能是空串。
+# 所以给本机模型留一个开关：LLM_NATIVE=1 时改走 /api/chat。
+def _native_chat_url():
+    b = (LLM_BASE or "").rstrip("/")
+    if b.endswith("/v1"):
+        b = b[:-3]
+    return b + "/api/chat"
+
+
 def call_llm(messages, max_new=128):
     if not (LLM_BASE and LLM_KEY and LLM_MODEL):
         raise RuntimeError("LLM 环境变量未配置（LLM_BASE / LLM_KEY / LLM_MODEL）")
-    payload = {
-        "model": LLM_MODEL,
-        "messages": messages,
-        "temperature": 0.0,
-        "max_tokens": max_new,
-        "stream": False,
-    }
-    data = _post_json(LLM_BASE + "/chat/completions", payload, LLM_KEY,
-                       timeout=int(CFG.get("llm_timeout", 120)))
-    txt = (data["choices"][0]["message"].get("content") or "").strip()
+    if _num("LLM_NATIVE", 0) > 0:
+        payload = {
+            "model": LLM_MODEL,
+            "messages": messages,
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0.0, "num_predict": max_new},
+        }
+        data = _post_json(_native_chat_url(), payload, LLM_KEY,
+                          timeout=int(CFG.get("llm_timeout", 120)))
+        txt = ((data.get("message") or {}).get("content") or "").strip()
+    else:
+        payload = {
+            "model": LLM_MODEL,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": max_new,
+            "stream": False,
+        }
+        data = _post_json(LLM_BASE + "/chat/completions", payload, LLM_KEY,
+                          timeout=int(CFG.get("llm_timeout", 120)))
+        txt = (data["choices"][0]["message"].get("content") or "").strip()
     # 空输出基本不是「资料里没有」，而是思考/推理把 token 额度吃光了（Qwen3 系常见）。
     # 换 4 倍额度再问一次，别让用户白等一场还拿到一句拒答。
     if not txt and max_new < 512:
