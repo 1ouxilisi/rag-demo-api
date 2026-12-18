@@ -142,12 +142,14 @@ fetch('/meta').then(r => r.json()).then(m => {
   }
 }).catch(() => {});
 
-// 运行数据：把“这个服务真的被用过”摆出来，而不是写在文案里
+// 运行数据：把“这个服务真的被用过”摆出来，而不是写在文案里（/stats 顶层是跨重启累计）
 fetch('/stats').then(r => r.json()).then(s => {
   const el = document.getElementById('stat-line');
   if (!el || !s.asks) return;
   const pct = Math.round((s.refusal_rate || 0) * 100);
-  el.innerHTML = `运行至今回答 <b>${s.asks}</b> 问 · 拒答 <b>${s.refused}</b> 问（${pct}%）· 平均 <b>${s.avg_latency_s}s</b> · <a href="/stats">原始数据</a>`;
+  const d = s.since ? new Date(s.since) : null;
+  const from = (d && !isNaN(d)) ? `自 ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 起` : '运行至今';
+  el.innerHTML = `${from}累计回答 <b>${s.asks}</b> 问 · 拒答 <b>${s.refused}</b> 问（${pct}%）· 平均 <b>${s.avg_latency_s}s</b> · <a href="/stats">原始数据</a>`;
   el.hidden = false;
 }).catch(() => {});
 
