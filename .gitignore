@@ -27,3 +27,7 @@ tmp-models/
 tmp-Modelfile*
 # ollama serve 的标准错误输出（start-ollama.ps1 生成）
 ollama.err
+
+# 运行期累计计数（stats_total.json；跨重启保留，不入库）
+stats_total.json
+stats_total.json.tmp

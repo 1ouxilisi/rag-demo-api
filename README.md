@@ -211,6 +211,7 @@ docker run -p 8010:8010 -e PORT=8010 rag-demo-api
    - 可选 `BM25_TH`（默认 20）、`DENSE_TH`（默认 0.55）、`EMB_WARMUP`（默认 bg）
    - 可选 `EMB_QUERY_TIMEOUT`（默认 5 秒）：单条查询的 embedding 超时就这一次退回纯 BM25，避免机器被别的任务占满时整个请求跟着卡住
    - 可选 `API_KEYS`（开对外 API 时填，逗号分隔多把）、`RATE_PER_MIN`（默认 30）、`CORS_ORIGINS`（默认 `*`）
+   - 可选 `STATS_FILE`（累计运行计数的落盘路径，默认项目根目录 `stats_total.json`；不设也自动用这个默认值）
    - 若已提交 `rag/doc_vec.f32`，冷启动直接读缓存，不产生编码费用
 5. 部署完成后访问给的公网 URL；免费档 15 分钟无流量会休眠，下次请求冷启动约 1 分钟。
 
@@ -224,7 +225,7 @@ docker run -p 8010:8010 -e PORT=8010 rag-demo-api
 | GET | `/meta` | — | `{instance, title, subtitle, hero, examples, metrics, links, samples, refusal, paragraphs, llm}`（前端文案与首屏全部来源） |
 | POST | `/extract` | `{"text": "..."}` | `{entities, raw, mode, latency_s}` |
 | POST | `/ask` | `{"question": "..."}` | `{answer, citations, refused, mode, sources, latency_s}` |
-| GET | `/stats` | — | `{uptime_s, asks, answered, refused, refusal_rate, by_mode, extract_calls, avg_latency_s, max_latency_s}`（进程内计数，重启清零） |
+| GET | `/stats` | — | `{uptime_s, asks, answered, refused, refusal_rate, by_mode, extract_calls, avg_latency_s, max_latency_s, since, session}`（顶层为跨重启累计；`session` 为本次进程） |
 
 > `/ask` 的 `mode` 取 `llm` / `extractive` / `gate`，前端据此显示“生成式回答 / 抽取式原文 / 拒答”。
 
@@ -239,7 +240,7 @@ curl -s -X POST "$RAG_BASE/v1/ask" -H "Content-Type: application/json" \
   -d '{"question":"爬行垫什么材质的好？"}'
 ```
 
-想看服务被用了多少次：`curl -s "$RAG_BASE/stats"`，`by_mode` 直接给出生成式/抽取式/拒答各多少条。该接口只读、不含任何问题内容，按进程计数，重启清零；看护脚本的预热请求带 `X-Warmup: 1`，不计入，所以 `asks` 是真实访客数。
+想看服务被用了多少次：`curl -s "$RAG_BASE/stats"`，`by_mode` 直接给出生成式/抽取式/拒答各多少条。该接口只读、不含任何问题内容。顶层字段是**累计计数**：每次计数变化都原子写到 `stats_total.json`（`STATS_FILE` 可改路径），重启后接着累，`since` 记第一次落盘时间，`session` 是本次进程的计数——所以 watchdog 重启、每天开机不会把作品集上的「已答 N 问」清零（2026-12-18 加）。文件缺失或写坏时按从零开始处理，落盘失败不影响问答。看护脚本的预热请求带 `X-Warmup: 1`，不计入，所以 `asks` 是真实访客数。
 
 **手机端验收**：`python tools/mobile_check.py <url>` 用无头 Edge + CDP 把视口真设成 390×844（不是把桌面页截窄），等 `/meta` 文案到位后量 `scrollWidth` 与逐个元素的越界情况，并出全页截图 `docs/mobile-390.png`。退出码 0 才算过。
 
@@ -251,7 +252,7 @@ curl -s -X POST "$RAG_BASE/v1/ask" -H "Content-Type: application/json" \
 - 引用校验：答案必须能在段落中找到原句、或数字全部命中、或最长公共片段 ≥ 8 字符；不满足的引用会被剔除，避免把无关段落挂上来。
 - 数字核查：`eval_numbers.py` 直接打 `/v1/ask`，把答案里的数字和它自己给的引用段落逐条比对。2026-12-15 抽 40 题（seed 7）：35 题作答、12 题答案含数字，**全部能在引用段落里找到，0 例外**。样本不大，但这个脚本可以随时重跑，不靠人记。
 - CI 不只冒烟：`.github/workflows/ci.yml` 的 `retrieval` job 用纯 BM25 档跑 240 题，`EVAL_ASSERT=1` + `MIN_TOP1=114 / MIN_TOP5=155`，掉到基线以下直接红。BM25 是确定性的，所以这两个数是硬阈值，不是估计。
-- 单测锁产品特征：`python -m unittest discover -s tests -v`，24 条、约 0.1 秒、不联网。覆盖分词、BM25 top1 锚点、门控该拒/该答（含阈值翻转）、IDF 覆盖率、引用支撑判定、JSON 兜底解析、`/stats` 计数、`/meta` 与 `/health` 字段。改检索或门控先跑这个，再跑 `eval.py` 看整体指标。
+- 单测锁产品特征：`python -m unittest discover -s tests -v`，26 条、约 0.3 秒、不联网。覆盖分词、BM25 top1 锚点、门控该拒/该答（含阈值翻转）、IDF 覆盖率、引用支撑判定、JSON 兜底解析、`/stats` 计数与跨重启落盘/坏文件回退、`/meta` 与 `/health` 字段。改检索或门控先跑这个，再跑 `eval.py` 看整体指标。
 - 算力被抢占时的表现：8B 和 bge-m3 都跑在本机 GPU 上，别的任务把显存/算力占满时，生成会超时并熔断到抽取式；查询 embedding 另有 `EMB_QUERY_TIMEOUT`（默认 5 秒），超时这一次退回纯 BM25。2026-12-15 实测：同机另一会话把 GPU 打到 95% 时，请求从 60 秒超时降到 1–5 秒内返回，代价是答案降级为语料原句。
 
 ## 安全与合规

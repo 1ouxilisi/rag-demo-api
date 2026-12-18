@@ -23,6 +23,7 @@
   API_KEYS    逗号分隔；设置后 POST 接口需带 X-API-Key 或 Authorization: Bearer
   RATE_PER_MIN 每 IP 每分钟请求上限，默认 30，设 0 关闭
   CORS_ORIGINS 逗号分隔的允许来源，默认 *
+  STATS_FILE  累计运行计数落盘路径，默认项目根目录 stats_total.json
   EMB_WARMUP  sync|bg，向量预热方式，默认 bg（后台编码，端口先起来）
   PORT        默认 8000
 """
@@ -597,8 +598,10 @@ def supports(ans, text):
     return difflib.SequenceMatcher(None, a, t).find_longest_match(0, len(a), 0, len(t)).size >= 8
 
 
-# ---------------- 运行计数（进程内，重启清零） ----------------
+# ---------------- 运行计数（本次进程 + 跨重启累计） ----------------
 # 不引 Prometheus，只记够用的几个量：问了多少、拒了多少、走哪条路、多慢。
+# _STATS 是本次进程的计数（重启清零）；_TOTALS 另外落盘到 stats_total.json（STATS_FILE 可覆盖），
+# 重启后接着累——watchdog 重启或每天开机不再把作品集卡片上的「已答 N 问」抹成 0。落盘失败不影响问答。
 _STARTED = time.time()
 _STAT_LOCK = threading.Lock()
 _STATS = {
@@ -612,18 +615,86 @@ _STATS = {
 }
 
 
+def _stats_path():
+    return os.environ.get("STATS_FILE") or os.path.join(BASE, "stats_total.json")
+
+
+def _empty_totals():
+    return {
+        "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "asks": 0,
+        "answered": 0,
+        "refused": 0,
+        "extract_calls": 0,
+        "latency_sum": 0.0,
+        "latency_max": 0.0,
+        "by_mode": {},
+    }
+
+
+def _load_totals():
+    """读累计计数；文件缺失/损坏都当从零开始，不让统计拖垮服务。"""
+    t = _empty_totals()
+    try:
+        with open(_stats_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            if isinstance(d.get("since"), str) and d["since"]:
+                t["since"] = d["since"]
+            if isinstance(d.get("by_mode"), dict):
+                t["by_mode"] = {str(k): int(v) for k, v in d["by_mode"].items()
+                                if isinstance(v, (int, float)) and not isinstance(v, bool)}
+            for k in ("asks", "answered", "refused", "extract_calls"):
+                if isinstance(d.get(k), (int, float)) and not isinstance(d.get(k), bool):
+                    t[k] = int(d[k])
+            for k in ("latency_sum", "latency_max"):
+                if isinstance(d.get(k), (int, float)) and not isinstance(d.get(k), bool):
+                    t[k] = float(d[k])
+    except Exception:
+        pass
+    return t
+
+
+def _save_totals_locked():
+    """写盘：先写临时文件再 os.replace，避免半截 JSON。调用方须已持 _STAT_LOCK。"""
+    try:
+        p = _stats_path()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_TOTALS, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+_TOTALS = _load_totals()
+if not os.path.exists(_stats_path()):
+    with _STAT_LOCK:
+        _save_totals_locked()  # 首次启动就落一个 since 锚点
+
+
 def _record(out):
     lat = float(out.get("latency_s") or 0.0)
     mode = out.get("mode") or "unknown"
+    refused = bool(out.get("refused"))
     with _STAT_LOCK:
-        _STATS["asks"] += 1
-        _STATS["latency_sum"] += lat
-        _STATS["latency_max"] = max(_STATS["latency_max"], lat)
-        _STATS["by_mode"][mode] = _STATS["by_mode"].get(mode, 0) + 1
-        if out.get("refused"):
-            _STATS["refused"] += 1
-        else:
-            _STATS["answered"] += 1
+        for s in (_STATS, _TOTALS):
+            s["asks"] += 1
+            s["latency_sum"] += lat
+            s["latency_max"] = max(s["latency_max"], lat)
+            s["by_mode"][mode] = s["by_mode"].get(mode, 0) + 1
+            if refused:
+                s["refused"] += 1
+            else:
+                s["answered"] += 1
+        _save_totals_locked()
+
+
+def _bump_extract():
+    with _STAT_LOCK:
+        _STATS["extract_calls"] += 1
+        _TOTALS["extract_calls"] += 1
+        _save_totals_locked()
 
 
 class ExtractReq(BaseModel):
@@ -681,30 +752,38 @@ def health():
 
 @app.get("/stats")
 def stats():
-    """只读的运行计数：作品集里展示“已经答过多少”，也方便自己看拒答比例。"""
+    """只读的运行计数：作品集里展示“已经答过多少”，也方便自己看拒答比例。
+    顶层字段是累计值（跨重启，落盘 stats_total.json）；session 是本次进程的计数。"""
     with _STAT_LOCK:
-        snap = dict(_STATS, by_mode=dict(_STATS["by_mode"]))
-    asks = snap["asks"]
-    return {
-        "uptime_s": round(time.time() - _STARTED, 1),
-        "asks": asks,
-        "answered": snap["answered"],
-        "refused": snap["refused"],
-        "refusal_rate": round(snap["refused"] / asks, 3) if asks else 0.0,
-        "by_mode": snap["by_mode"],
-        "extract_calls": snap["extract_calls"],
-        "avg_latency_s": round(snap["latency_sum"] / asks, 3) if asks else 0.0,
-        "max_latency_s": round(snap["latency_max"], 3),
-        "scope": "since process start; restart resets",
-    }
+        sess = dict(_STATS, by_mode=dict(_STATS["by_mode"]))
+        tot = dict(_TOTALS, by_mode=dict(_TOTALS["by_mode"]))
+
+    def _view(s):
+        asks = s["asks"]
+        return {
+            "asks": asks,
+            "answered": s["answered"],
+            "refused": s["refused"],
+            "refusal_rate": round(s["refused"] / asks, 3) if asks else 0.0,
+            "by_mode": s["by_mode"],
+            "extract_calls": s["extract_calls"],
+            "avg_latency_s": round(s["latency_sum"] / asks, 3) if asks else 0.0,
+            "max_latency_s": round(s["latency_max"], 3),
+        }
+
+    out = {"uptime_s": round(time.time() - _STARTED, 1)}
+    out.update(_view(tot))
+    out["since"] = tot["since"]
+    out["session"] = _view(sess)
+    out["scope"] = "cumulative since 'since' (persisted in stats_total.json); session = this process only"
+    return out
 
 
 @app.post("/extract")
 @app.post("/v1/extract")
 def extract(req: ExtractReq, request: Request):
     _guard(request)
-    with _STAT_LOCK:
-        _STATS["extract_calls"] += 1
+    _bump_extract()
     t0 = time.time()
     if not llm_ready():
         return {"entities": {}, "raw": "", "mode": "unavailable",

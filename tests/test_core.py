@@ -6,11 +6,14 @@ CI 的 unit job 用同一命令；这里把 LLM/EMB 全置空，走纯 BM25 档�
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 # 必须在 import app 之前：把模型相关配置清空，避免单测去连本机 Ollama 或远端接口。
 for _k in ("EMB_BASE", "EMB_MODEL", "EMB_KEY", "LLM_BASE", "LLM_KEY", "LLM_MODEL"):
     os.environ[_k] = ""
+# 统计文件也指到临时目录：单测里 _record 会写盘，绝不能污染仓库根目录（或本机正在跑的计数）。
+os.environ["STATS_FILE"] = os.path.join(tempfile.mkdtemp(prefix="rag-stats-"), "stats_total.json")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -144,7 +147,36 @@ class TestStats(unittest.TestCase):
         self.assertGreaterEqual(s["refused"], 1)
         self.assertGreaterEqual(s["by_mode"].get("llm", 0), 1)
         self.assertGreater(s["avg_latency_s"], 0)
-        self.assertEqual(s["scope"], "since process start; restart resets")
+        self.assertIn("cumulative", s["scope"])
+        self.assertTrue(s["since"])
+        self.assertEqual(s["session"]["asks"], 2)  # 本次进程内就记了这两条
+
+    def test_totals_persist_across_reload(self):
+        app._record({"mode": "llm", "refused": False, "latency_s": 0.25})
+        s1 = app.stats()
+        with open(app._stats_path(), encoding="utf-8") as f:
+            disk = json.load(f)
+        self.assertEqual(disk["asks"], s1["asks"])
+        self.assertEqual(disk["by_mode"], s1["by_mode"])
+        self.assertEqual(disk["since"], s1["since"])
+        t = app._load_totals()  # 相当于重启后重新读盘
+        self.assertEqual(t["asks"], s1["asks"])
+        self.assertEqual(t["answered"], s1["answered"])
+        self.assertAlmostEqual(t["latency_sum"], app._TOTALS["latency_sum"], places=6)
+
+    def test_corrupt_file_falls_back(self):
+        p = app._stats_path()
+        bak = p + ".baktest"
+        os.replace(p, bak)
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("{not json")
+            t = app._load_totals()
+            self.assertEqual(t["asks"], 0)
+            self.assertEqual(t["by_mode"], {})
+            self.assertTrue(t["since"])
+        finally:
+            os.replace(bak, p)
 
 
 class TestMeta(unittest.TestCase):
