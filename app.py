@@ -160,6 +160,14 @@ def _num(name, default, cast=float):
 LLM_BASE = os.environ.get("LLM_BASE", "").rstrip("/")
 LLM_KEY = os.environ.get("LLM_KEY", "")
 LLM_MODEL = os.environ.get("LLM_MODEL", "")
+
+
+def _native_chat_url():
+    """本机 Ollama 的原生接口地址：把 /v1 兼容前缀去掉再拼 /api/chat。"""
+    b = (LLM_BASE or "").rstrip("/")
+    if b.endswith("/v1"):
+        b = b[:-3]
+    return b + "/api/chat"
 BM25_TH = _num("BM25_TH", CFG["bm25_th"])
 
 # 可选：远端 OpenAI 兼容 embedding（/embeddings）。配齐后走 BM25 + 向量混合检索，
@@ -327,14 +335,26 @@ def _probe_llm():
         _LLM_OK, _LLM_ERR, _LLM_CHECKED = False, "未配置", time.time()
         return False
     try:
-        data = _post_json(
-            LLM_BASE + "/chat/completions",
-            {"model": LLM_MODEL, "messages": [{"role": "user", "content": "ping"}],
-             "max_tokens": 1, "temperature": 0.0, "stream": False},
-            LLM_KEY, timeout=20,
-        )
-        _LLM_OK = bool(data.get("choices"))
-        _LLM_ERR = "" if _LLM_OK else "返回结构异常"
+        if _num("LLM_NATIVE", 0) > 0:
+            # 本机模型冷启动要几十秒（显存被别的东西占着时更久），用 /v1 小超时探活会把
+            # “正在加载”误判成“不可用”，然后整段时间所有提问都被降级成拒答。
+            # 走和生成同一条原生通道，超时给足，顺带把模型顶进显存常驻。
+            _post_json(_native_chat_url(),
+                       {"model": LLM_MODEL, "messages": [{"role": "user", "content": "ping"}],
+                        "stream": False, "think": False,
+                        "keep_alive": int(CFG.get("llm_keep_alive", -1)),
+                        "options": {"temperature": 0.0, "num_predict": 1}},
+                       LLM_KEY, timeout=float(CFG.get("llm_probe_timeout", 90)))
+            _LLM_OK, _LLM_ERR = True, ""
+        else:
+            data = _post_json(
+                LLM_BASE + "/chat/completions",
+                {"model": LLM_MODEL, "messages": [{"role": "user", "content": "ping"}],
+                 "max_tokens": 1, "temperature": 0.0, "stream": False},
+                LLM_KEY, timeout=20,
+            )
+            _LLM_OK = bool(data.get("choices"))
+            _LLM_ERR = "" if _LLM_OK else "返回结构异常"
     except Exception as exc:
         _LLM_OK = False
         _LLM_ERR = str(exc)[:160]
@@ -572,13 +592,6 @@ def gated(q, qv=None, b=None, top1_text=None, top_texts=None):
 # 本机 Ollama 的 /v1 兼容层不认 think:false，思考型模型会把额度烧在推理上：
 # 同一句话走原生 /api/chat 关掉思考是 0.8 秒出正文，走 /v1 要十几秒还可能是空串。
 # 所以给本机模型留一个开关：LLM_NATIVE=1 时改走 /api/chat。
-def _native_chat_url():
-    b = (LLM_BASE or "").rstrip("/")
-    if b.endswith("/v1"):
-        b = b[:-3]
-    return b + "/api/chat"
-
-
 def call_llm(messages, max_new=128):
     if not (LLM_BASE and LLM_KEY and LLM_MODEL):
         raise RuntimeError("LLM 环境变量未配置（LLM_BASE / LLM_KEY / LLM_MODEL）")
