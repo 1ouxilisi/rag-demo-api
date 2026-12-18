@@ -210,7 +210,7 @@ class TestInstances(unittest.TestCase):
             cfg = json.load(f)
         with open(os.path.join(inst, "corpus.jsonl"), encoding="utf-8") as f:
             rows = [json.loads(l) for l in f if l.strip()]
-        self.assertEqual(len(rows), 70)
+        self.assertEqual(len(rows), 77)
         self.assertEqual(len({r["pid"] for r in rows}), len(rows))   # pid 不许撞
         self.assertEqual(cfg["title"], "仓库说明书 · 问就能用")
         self.assertEqual(cfg["refusal"], "文档里没有")
@@ -241,7 +241,7 @@ class TestInstances(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-600:])
         d = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertEqual(d["instance"], "selfdoc")
-        self.assertEqual(d["n"], 70)
+        self.assertEqual(d["n"], 77)
         self.assertEqual(d["title"], "仓库说明书 · 问就能用")
         self.assertEqual(d["refusal"], "文档里没有")
         self.assertEqual(d["examples"], 4)
@@ -289,7 +289,7 @@ class TestInstances(unittest.TestCase):
         d = json.loads(out.stdout.strip().splitlines()[-1])
         self.assertEqual([m["name"] for m in d["mounted"]], ["selfdoc"])
         self.assertEqual(d["mounted"][0]["path"], "/i/selfdoc/")
-        self.assertEqual(d["mounted"][0]["paragraphs"], 70)
+        self.assertEqual(d["mounted"][0]["paragraphs"], 77)
         self.assertIn("/i/selfdoc", d["paths"])
         self.assertIn("/i", d["paths"])
         self.assertIn("/ask", d["paths"])      # 主实例接口没被挤掉

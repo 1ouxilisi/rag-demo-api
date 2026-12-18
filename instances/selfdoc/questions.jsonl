@@ -1,17 +1,17 @@
-{"question": "怎么部署到 Render？", "gold_pid": "README-33"}
-{"question": "API 怎么鉴权和限流？", "gold_pid": "上线执行清单-9"}
-{"question": "门控的两个阈值分别是什么意思？", "gold_pid": "README-43"}
-{"question": "为什么说向量相似度当不了拒答门控？", "gold_pid": "README-14"}
-{"question": "watchdog 多久检查一次？", "gold_pid": "README-25"}
-{"question": "向量缓存文件多大？", "gold_pid": "README-24"}
+{"question": "怎么部署到 Render？", "gold_pid": "README-38"}
+{"question": "API 怎么鉴权和限流？", "gold_pid": "上线执行清单-10"}
+{"question": "门控的两个阈值分别是什么意思？", "gold_pid": "README-48"}
+{"question": "为什么说向量相似度当不了拒答门控？", "gold_pid": "README-18"}
+{"question": "watchdog 多久检查一次？", "gold_pid": "README-30"}
+{"question": "向量缓存文件多大？", "gold_pid": "README-28"}
 {"question": "怎么换一个新领域？", "gold_pid": "instances-README-2"}
 {"question": "公网地址为什么每次重启都会换？", "gold_pid": "README-2"}
-{"question": "超纲拒答率是多少？", "gold_pid": "README-15"}
-{"question": "Qwen3 为什么要把思考关掉？", "gold_pid": "README-18"}
-{"question": "/stats 接口返回什么？", "gold_pid": "README-41"}
-{"question": "免费档多久会休眠？", "gold_pid": "README-35"}
-{"question": "公网探活是怎么做的？", "gold_pid": "README-26"}
-{"question": "为什么要设 EMB_WARMUP=sync？", "gold_pid": "README-24"}
+{"question": "超纲拒答率是多少？", "gold_pid": "README-19"}
+{"question": "Qwen3 为什么要把思考关掉？", "gold_pid": "README-22"}
+{"question": "/stats 接口返回什么？", "gold_pid": "README-46"}
+{"question": "免费档多久会休眠？", "gold_pid": "README-40"}
+{"question": "公网探活是怎么做的？", "gold_pid": "README-31"}
+{"question": "为什么要设 EMB_WARMUP=sync？", "gold_pid": "README-28"}
 {"question": "埃菲尔铁塔有多高？", "gold_pid": ""}
 {"question": "红烧肉怎么做？", "gold_pid": ""}
 {"question": "比特币哪一年诞生的？", "gold_pid": ""}

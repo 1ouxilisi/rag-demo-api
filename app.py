@@ -109,6 +109,9 @@ DEFAULT_CFG = {
     "links": [],
     "ask_sys": "",
     "ner_sys": "",
+    # 生成侧两个可调项：思考型模型会把 token 花在推理上，额度小就直接吐空串
+    "answer_max_new": 192,
+    "llm_timeout": 120,
 }
 
 NER_SYS = (
@@ -555,8 +558,14 @@ def call_llm(messages, max_new=128):
         "max_tokens": max_new,
         "stream": False,
     }
-    data = _post_json(LLM_BASE + "/chat/completions", payload, LLM_KEY, timeout=60)
-    return data["choices"][0]["message"]["content"]
+    data = _post_json(LLM_BASE + "/chat/completions", payload, LLM_KEY,
+                       timeout=int(CFG.get("llm_timeout", 120)))
+    txt = (data["choices"][0]["message"].get("content") or "").strip()
+    # 空输出基本不是「资料里没有」，而是思考/推理把 token 额度吃光了（Qwen3 系常见）。
+    # 换 4 倍额度再问一次，别让用户白等一场还拿到一句拒答。
+    if not txt and max_new < 512:
+        return call_llm(messages, max_new=max_new * 4)
+    return txt
 
 
 def parse_json(text):
@@ -891,7 +900,7 @@ def _answer(req: AskReq, request: Request):
         raw = call_llm(
             [{"role": "system", "content": CFG["ask_sys"]},
              {"role": "user", "content": f"【资料】\n{ctx}\n\n【问题】{req.question}"}],
-            max_new=64,
+            max_new=int(CFG.get("answer_max_new", 192)),
         )
         o = parse_json(raw)
         ans = str(o.get("answer", "")).strip() if isinstance(o, dict) else ""
@@ -945,11 +954,23 @@ def index():
 # 同一条公网隧道里再挂几个知识库：默认实例仍在 /，额外实例在 /i/<name>/。
 # 每个实例都是把 app.py 再当模板加载一次，语料、阈值、文案、统计各自独立。
 _EXTRA_ENV = "EXTRA_INSTANCES"
+_TH_ENV = ("BM25_TH", "DENSE_TH", "EX_COV_TH")
 
 
 def _load_instance(name):
-    """以独立模块名再加载一次 app.py，拿到该实例自己的 CFG / 语料 / 统计。"""
+    """以独立模块名再加载一次 app.py，拿到该实例自己的 CFG / 语料 / 统计。
+
+    门控阈值（BM25_TH / DENSE_TH / EX_COV_TH）在这里临时清掉环境变量：
+    它们是进程级覆盖，本是为单实例部署准备的；挂载进来的第二实例语料小得多，
+    BM25 分数天然偏低，套用主实例的阈值会把在纲问题全拒掉。清掉后按实例自己
+    config.json 的阈值走——多实例场景下「每个实例阈值各自独立」才是对的。
+    """
     old = os.environ.get("INSTANCE")
+    # 注意：置空而不是删除。子模块 import 时会读 .env，只有「键已存在」它才不会写回来；
+    # 空串对 _num() 就等于「不覆盖，用实例配置」。
+    saved = {k: os.environ.get(k) for k in _TH_ENV}
+    for k in _TH_ENV:
+        os.environ[k] = ""
     os.environ["INSTANCE"] = name
     try:
         spec = importlib.util.spec_from_file_location(f"_inst_{name}", os.path.join(BASE, "app.py"))
@@ -961,6 +982,11 @@ def _load_instance(name):
             os.environ.pop("INSTANCE", None)
         else:
             os.environ["INSTANCE"] = old
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     return mod
 
 
