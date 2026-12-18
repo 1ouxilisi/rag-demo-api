@@ -14,8 +14,8 @@ $repo = 'C:\Users\ASUS\pages-site-fresh'
 $urlFile = Join-Path $root 'CURRENT_URL.txt'
 $siteRepo = '1ouxilisi/1ouxilisi.github.io'
 # index.html keeps the live URL in data-api (the visible link points at the stable redirect page
-# https://1ouxilisi.github.io/rag-demo/), rag-demo/index.html is that redirect page itself.
-$files = @('index.html', 'rag-demo/index.html')
+# https://1ouxilisi.github.io/go/rag/), go/rag/index.html is that redirect page itself.
+$files = @('index.html', 'go/rag/index.html')
 
 if (-not (Test-Path -LiteralPath $urlFile)) { Write-Output 'publish-url: no CURRENT_URL.txt'; exit 0 }
 $url = (Get-Content -LiteralPath $urlFile | Select-Object -First 1).Trim()

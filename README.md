@@ -9,7 +9,7 @@
 打开就能问。首屏四个示例里前三个语料里有答案，第四个是故意超纲，用来验证「拒答」不是摆设。
 
 - **地址是临时的**：走 Cloudflare quick tunnel，每次重启隧道都会换子域名。本机执行 `start-stack.ps1` 会重新拉起服务与隧道，并把当前地址写进 `CURRENT_URL.txt`。
-- **固定入口**：作品集首页的「在线试用」、英文页和两份 PDF（作品集 PDF 第 2 页、链接索引 PDF）都不印隧道直链，而是指向静态跳转页 `https://1ouxilisi.github.io/rag-demo/`。跳转页里只有一句 meta refresh 和一个链接，由 `publish-url.ps1` 跟着 `CURRENT_URL.txt` 更新；首页卡片则从 `data-api` 属性读当前地址去打 `/stats`。隧道换了子域名，读者点这个入口仍然到最新地址。
+- **固定入口**：作品集首页的「在线试用」、英文页和两份 PDF（作品集 PDF 第 2 页、链接索引 PDF）都不印隧道直链，而是指向静态跳转页 `https://1ouxilisi.github.io/go/rag/`。跳转页里只有一句 meta refresh 和一个链接，由 `publish-url.ps1` 跟着 `CURRENT_URL.txt` 更新；首页卡片则从 `data-api` 属性读当前地址去打 `/stats`。隧道换了子域名，读者点这个入口仍然到最新地址。
 - **本机跑**：`python -m uvicorn app:app --port 8010`，打开 `http://127.0.0.1:8010`。
 - **当前档位**：`llm_status=ready`。8000 段语料 + bge-m3 向量 + 本机 `qwen-rag:8b`（Ollama）作答，单问 0.9–1.6 秒，**全程不依赖云 Key**。模型没起来或探活失败时自动回退抽取式（只返回语料原句），不会硬编一个答案。
 
@@ -175,7 +175,7 @@ $env:EMB_MODEL="BAAI/bge-m3"                   # 硅基流动没有 bge-small �
 - 公网探活（2026-12-18 加）：`cloudflared` 进程活着不等于隧道活着（边缘连接断了但进程还在，本地 `/health` 正常、访客却拿 502）。watchdog 每 10 轮（约 5 分钟）拿 `CURRENT_URL.txt` 里的地址打一次公网 `/health`；连续 3 次不通（>15 分钟）就杀掉 cloudflared，下一轮循环照常走「隧道没了 → retry-tunnel 后台重拿地址」。重试进行中（`tunnel-retry.lock` 在）时跳过公网探活，避免自己打自己。本轮首次探活成功会在日志记一行 `tunnel: public check ok (first of this run)`。
 - 故障复盘（2026-12-17/18）：`publish-url.ps1` 带 `$ErrorActionPreference = 'Stop'`，`git pull` 报错时异常冒泡把 watchdog 整个带崩；`retry-tunnel.ps1` 又同步阻塞两小时，期间健康检查停摆，服务从 12-17 早上起没人拉起来，直到 12-18 下午人工发现。现在 watchdog 每一步都包 try/catch，`publish-url.ps1` 自身改为永远 exit 0（失败只打印一行），`retry-tunnel.ps1` 独立进程 + 锁文件。
 - 推站点走两条路：先本地 git（`pull --ff-only` → 改 → commit → push 重试 4 次）；github.com:443 被 reset 时（2026-12-18 实测 `api.github.com` 仍通）自动退回 **GitHub contents API**：GET 远端文件 → 正则替换 → PUT 提交，token 从 Windows 凭据管理器（`git:https://github.com`）读取，不落盘。回退直接改远端内容，不会拿本地陈旧副本覆盖别人刚推的改动。
-- 每次同步就改两个文件：`index.html`（链接的 `data-api` 属性）和 `rag-demo/index.html`（固定跳转页里的三处地址）。其余页面（`portfolio-en.html`、`portfolio-links.html`）和 PDF 只认固定入口 `https://1ouxilisi.github.io/rag-demo/`，不再写隧道地址，所以不会再见过期直链（2026-12-18 之前 PDF 和链接索引里印的是旧隧道地址，已取消）。
+- 每次同步就改两个文件：`index.html`（链接的 `data-api` 属性）和 `go/rag/index.html`（固定跳转页里的三处地址）。其余页面（`portfolio-en.html`、`portfolio-links.html`）和 PDF 只认固定入口 `https://1ouxilisi.github.io/go/rag/`，不再写隧道地址，所以不会再见过期直链（2026-12-18 之前 PDF 和链接索引里印的是旧隧道地址，已取消）。
 - git push 卡死的另一个坑（2026-12-18）：Windows 凭据管理器里 GitHub 存了**两个账号**（`1ouxilisi` 和 `x-access-token`），GCM 会弹窗让人选账号，非交互环境下就一直卡在 `git-credential-manager get`。删掉重复的 `git:https://x-access-token@github.com` 后恢复即时返回；判断方法：`GCM_TRACE=<文件>` 跑 `git credential fill`，日志里会写 `Multiple accounts available - prompting user to select one...`。
 - 单实例靠命名互斥量，重复启动只会打印 `another instance is already running`；启动后有 180 秒宽限期，避免和 `start-stack.ps1` 抢着起服务。
 - 开机自启：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\rag-watchdog.cmd`（和 `rag-demo.cmd` 并存，一个拉起、一个看护）。
