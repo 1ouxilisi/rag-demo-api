@@ -13,7 +13,9 @@ $root = 'C:\Users\ASUS\portfolio-real\deploy-api'
 $repo = 'C:\Users\ASUS\pages-site-fresh'
 $urlFile = Join-Path $root 'CURRENT_URL.txt'
 $siteRepo = '1ouxilisi/1ouxilisi.github.io'
-$files = @('index.html', 'portfolio-en.html')
+# index.html keeps the live URL in data-api (the visible link points at the stable redirect page
+# https://1ouxilisi.github.io/rag-demo/), rag-demo/index.html is that redirect page itself.
+$files = @('index.html', 'rag-demo/index.html')
 
 if (-not (Test-Path -LiteralPath $urlFile)) { Write-Output 'publish-url: no CURRENT_URL.txt'; exit 0 }
 $url = (Get-Content -LiteralPath $urlFile | Select-Object -First 1).Trim()
@@ -110,7 +112,7 @@ try {
     }
 
     if ($changed.Count -gt 0) {
-        & git add -- index.html portfolio-en.html 2>&1 | Out-Null
+        & git add -- $files 2>&1 | Out-Null
         $msg = "portfolio: sync live demo url"
         & git -c user.name=1ouxilisi -c user.email=1401360873@qq.com commit -m $msg 2>&1 | Out-Null
     }
