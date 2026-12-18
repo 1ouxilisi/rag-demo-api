@@ -95,6 +95,26 @@ function Test-RetryRunning {
     } catch { return $false }
 }
 
+function Get-CurrentUrl {
+    try {
+        $f = Join-Path $root "CURRENT_URL.txt"
+        if (-not (Test-Path -LiteralPath $f)) { return "" }
+        $l = Get-Content -LiteralPath $f -ErrorAction SilentlyContinue | Where-Object { $_ -and ($_ -notmatch '^\s*#') } | Select-Object -First 1
+        if ($l) { return $l.Trim() }
+    } catch {}
+    return ""
+}
+
+function Test-PublicHealth {
+    # A live cloudflared process is not proof the tunnel still works: check the public URL itself.
+    $u = Get-CurrentUrl
+    if (-not $u) { return $false }
+    try {
+        $r = Invoke-WebRequest "$u/health" -TimeoutSec 15 -UseBasicParsing
+        return ($r.StatusCode -eq 200 -and $r.Content -match '"ok"\s*:\s*true')
+    } catch { return $false }
+}
+
 $mutex = New-Object System.Threading.Mutex($false, "rag-demo-watchdog")
 if (-not $mutex.WaitOne(0)) {
     Write-Output "watchdog: another instance is already running"
@@ -103,12 +123,15 @@ if (-not $mutex.WaitOne(0)) {
 
 Write-Log "watchdog: start (pid $PID)"
 $fails = 0
+$pubFails = 0
+$loop = 0
 
 # grace period: at logon start-stack.ps1 may be starting the service right now
 Start-Sleep -Seconds 180
 
 while ($true) {
     Start-Sleep -Seconds 30
+    $loop++
 
     try {
         if (Test-Health) {
@@ -142,5 +165,34 @@ while ($true) {
         }
     } catch {
         Write-Log "tunnel: check error - $($_.Exception.Message)"
+    }
+
+    # public side: every 10 loops (about 5 min), ask the public URL itself.
+    # cloudflared can stay alive while its tunnel is dead (edge reset, stale connection),
+    # in which case the local /health is fine but visitors get 502. Three bad checks in a
+    # row (>15 min) -> kill cloudflared; the next loop's tunnel branch then provisions a new one.
+    try {
+        if (($loop % 10) -eq 0) {
+            if ((Get-Process cloudflared -ErrorAction SilentlyContinue) -and -not (Test-RetryRunning)) {
+                if (Test-PublicHealth) {
+                    if ($pubFails -gt 0) {
+                        Write-Log "tunnel: public health recovered after $pubFails failed checks"
+                    } elseif ($loop -eq 10) {
+                        Write-Log "tunnel: public check ok (first of this run)"
+                    }
+                    $pubFails = 0
+                } else {
+                    $pubFails++
+                    Write-Log "tunnel: public health failed check $pubFails"
+                    if ($pubFails -ge 3) {
+                        Write-Log "tunnel: public health dead for 3 checks, restarting cloudflared"
+                        Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                        $pubFails = 0
+                    }
+                }
+            }
+        }
+    } catch {
+        Write-Log "tunnel: public check error - $($_.Exception.Message)"
     }
 }
