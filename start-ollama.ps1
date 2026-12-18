@@ -1,7 +1,8 @@
 # Keep the local OpenAI-compatible LLM (Ollama + qwen-rag:8b) alive and warm.
 # ASCII only on purpose: Windows PowerShell 5.1 mis-parses UTF-8 scripts without BOM.
 $ollama = "C:\Users\ASUS\AppData\Local\Programs\Ollama\ollama.exe"
-$models = "C:\Users\ASUS\ollama-clean"
+# Unified store: RAG models (bge-m3, qwen-rag:8b) merged into the main ~/.ollama library (2026-12-16).
+$models = "C:\Users\ASUS\.ollama\models"
 $model  = "qwen-rag:8b"
 $port   = 11434
 
