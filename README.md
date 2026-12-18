@@ -172,6 +172,7 @@ $env:EMB_MODEL="BAAI/bge-m3"                   # 硅基流动没有 bge-small �
 - `watchdog.ps1` 每 30 秒打一次 `/health`，连续两次失败就重启 uvicorn（只杀 8010 上的 python，8000 的 wslrelay 永远不碰）；探活要求返回 `"ok": true`，不是只要 TCP 通。
 - 隧道那头：`cloudflared` 进程不在时，**后台**拉起 `retry-tunnel.ps1` 拿新地址（quick tunnel 被 Cloudflare 429 时约 5 分钟试一次、最多 24 次），拿到后由它调 `publish-url.ps1` 把新地址推回作品集站点并提交。重试在独立进程（`tunnel-retry.lock` 里记 pid，同时只跑一个）里等，健康检查照常每 30 秒一次，不会被隧道重试堵住。
 - 故障复盘（2026-12-17/18）：`publish-url.ps1` 带 `$ErrorActionPreference = 'Stop'`，`git pull` 报错时异常冒泡把 watchdog 整个带崩；`retry-tunnel.ps1` 又同步阻塞两小时，期间健康检查停摆，服务从 12-17 早上起没人拉起来，直到 12-18 下午人工发现。现在 watchdog 每一步都包 try/catch，`publish-url.ps1` 自身改为永远 exit 0（失败只打印一行），`retry-tunnel.ps1` 独立进程 + 锁文件。
+- 推站点走两条路：先本地 git（`pull --ff-only` → 改 → commit → push 重试 4 次）；github.com:443 被 reset 时（2026-12-18 实测 `api.github.com` 仍通）自动退回 **GitHub contents API**：GET 远端文件 → 正则替换 → PUT 提交，token 从 Windows 凭据管理器（`git:https://github.com`）读取，不落盘。回退直接改远端内容，不会拿本地陈旧副本覆盖别人刚推的改动。
 - 单实例靠命名互斥量，重复启动只会打印 `another instance is already running`；启动后有 180 秒宽限期，避免和 `start-stack.ps1` 抢着起服务。
 - 开机自启：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\rag-watchdog.cmd`（和 `rag-demo.cmd` 并存，一个拉起、一个看护）。
 - 日志 `watchdog.log`（自动截断到最近 200 行）。实测：杀掉 uvicorn 后约 60–90 秒自动回到 `llm_status=ready`，隧道地址不变。
