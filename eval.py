@@ -13,6 +13,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# 评测只关心一个实例，不需要顺带把别的实例也挂进来（那是线上入口的事）。
+os.environ.setdefault("EXTRA_INSTANCES", "")
 import app  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))

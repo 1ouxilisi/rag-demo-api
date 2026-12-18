@@ -51,3 +51,13 @@
 
 - 根目录 `.env` 里的 `BM25_TH` / `DENSE_TH` / `EX_COV_TH` 是进程级环境变量，会盖过实例 `config.json` 的同名字段；想按实例调阈值，启动前先把这几个变量清空。
 - 向量缓存读可以回退根目录旧文件，但写永远写实例目录（`instances/<name>/`），新实例不会盖掉默认实例的 31 MB 缓存。
+
+## 同时对外：一条隧道挂多个实例
+
+不用重启切 `INSTANCE`，`app.py` 支持同进程挂载：
+
+    /                 默认实例（INSTANCE）
+    /i/<name>/        额外实例，例如 /i/selfdoc/
+    /i                列出当前挂了哪些实例（JSON）
+
+`EXTRA_INSTANCES` 默认 `selfdoc`，逗号分隔可挂多个，设成空串关闭。每个挂载实例语料、阈值、文案、系统提示词、运行计数各自独立，累计计数写 `instances/<name>/stats_total.json`；挂载失败只打一行 warning，不影响主实例。

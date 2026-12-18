@@ -16,6 +16,9 @@ for _k in ("EMB_BASE", "EMB_MODEL", "EMB_KEY", "LLM_BASE", "LLM_KEY", "LLM_MODEL
 # 单测锚定默认实例：shell 里残留的 INSTANCE（比如刚跑完 selfdoc）不该改变断言；
 # 多实例切换由 TestInstances 里另起子进程验证。
 os.environ["INSTANCE"] = "portfolio"
+# 同进程多实例挂载默认是开的（线上要靠它一条隧道跑多个知识库），单测里关掉：
+# 否则每跑一次单测都会多加载一份实例，慢且与断言无关；挂载本身另起子进程验证。
+os.environ["EXTRA_INSTANCES"] = ""
 # 统计文件也指到临时目录：单测里 _record 会写盘，绝不能污染仓库根目录（或本机正在跑的计数）。
 os.environ["STATS_FILE"] = os.path.join(tempfile.mkdtemp(prefix="rag-stats-"), "stats_total.json")
 
@@ -268,6 +271,42 @@ class TestInstances(unittest.TestCase):
             with open(inst_vec, "wb") as f:
                 f.write(b"y")
             self.assertEqual(app._vec_targets("rag/doc_vec.f32", inst, base), (inst_vec, inst_vec))
+
+    def test_extra_instance_mount(self):
+        """一条隧道挂多个知识库：额外实例挂在 /i/<name>/，主实例照旧在 /。"""
+        script = (
+            "import json,sys;sys.path.insert(0,%r);import app;"
+            "print(json.dumps({'mounted':app._MOUNTED,"
+            "'paths':sorted({getattr(r,'path','') for r in app.app.routes})},ensure_ascii=False))"
+        ) % ROOT
+        env = dict(os.environ)
+        env.pop("EXTRA_INSTANCES", None)        # 不设 = 走默认，把 selfdoc 挂上
+        for k in ("BM25_TH", "DENSE_TH", "EX_COV_TH"):
+            env[k] = ""
+        out = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
+                             capture_output=True, text=True, encoding="utf-8", timeout=300)
+        self.assertEqual(out.returncode, 0, out.stderr[-600:])
+        d = json.loads(out.stdout.strip().splitlines()[-1])
+        self.assertEqual([m["name"] for m in d["mounted"]], ["selfdoc"])
+        self.assertEqual(d["mounted"][0]["path"], "/i/selfdoc/")
+        self.assertEqual(d["mounted"][0]["paragraphs"], 70)
+        self.assertIn("/i/selfdoc", d["paths"])
+        self.assertIn("/i", d["paths"])
+        self.assertIn("/ask", d["paths"])      # 主实例接口没被挤掉
+
+    def test_extra_instance_off_switch(self):
+        """EXTRA_INSTANCES 置空 = 单实例，离线脚本和单测不受影响。"""
+        script = (
+            "import json,sys;sys.path.insert(0,%r);import app;"
+            "print(json.dumps({'mounted':app._MOUNTED}))"
+        ) % ROOT
+        env = dict(os.environ)
+        env["EXTRA_INSTANCES"] = ""
+        env["INSTANCE"] = "selfdoc"            # 小语料，跑得快，开关逻辑与实例无关
+        out = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=env,
+                             capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr[-600:])
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1])["mounted"], [])
 
     def test_instance_path_and_cfg_override(self):
         old_dir = app.INST_DIR

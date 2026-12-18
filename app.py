@@ -12,6 +12,7 @@
 
 环境变量：
   INSTANCE    实例名，默认 portfolio（对应 instances/<name>/config.json）
+  EXTRA_INSTANCES 额外挂载的实例，逗号分隔，默认 selfdoc（挂在 /i/<name>/）；设空串关闭
   LLM_BASE    例 https://api.siliconflow.cn/v1
   LLM_KEY     API Key（不要提交进仓库）
   LLM_MODEL   例 Qwen/Qwen2.5-7B-Instruct
@@ -28,11 +29,13 @@
   PORT        默认 8000
 """
 import array
+import importlib.util
 import json
 import math
 import os
 import re
 import struct
+import sys
 import threading
 import time
 import difflib
@@ -72,6 +75,9 @@ _load_env_file(os.path.join(BASE, ".env"))
 # 所以没建实例目录时行为和原来的单实例版完全一致。
 INSTANCE = (os.environ.get("INSTANCE") or "portfolio").strip()
 INST_DIR = os.path.join(BASE, "instances", INSTANCE)
+
+# 同进程里额外挂载的实例（见文件末尾）：[{"name","title","paragraphs","path"}]
+_MOUNTED = []
 
 
 def _ask_sys(refusal):
@@ -636,7 +642,14 @@ _STATS = {
 
 
 def _stats_path():
-    return os.environ.get("STATS_FILE") or os.path.join(BASE, "stats_total.json")
+    """累计计数落盘位置。默认实例留在项目根目录（历史数据不断档）；
+    额外实例各写各的 instances/<name>/stats_total.json，免得两个知识库的计数混在一起。"""
+    env = os.environ.get("STATS_FILE")
+    if env:
+        return env
+    if INSTANCE != "portfolio" and os.path.isdir(INST_DIR):
+        return os.path.join(INST_DIR, "stats_total.json")
+    return os.path.join(BASE, "stats_total.json")
 
 
 def _empty_totals():
@@ -740,6 +753,7 @@ def meta():
         "refusal": REFUSAL,
         "paragraphs": N,
         "llm": llm_ready(),
+        "instances": _MOUNTED,
     }
 
 
@@ -925,3 +939,53 @@ def ask(req: AskReq, request: Request):
 @app.get("/")
 def index():
     return FileResponse(_path(CFG["static"]))
+
+
+# ---------------- 多实例：一个进程、一条隧道、按路径切换知识库 ----------------
+# 同一条公网隧道里再挂几个知识库：默认实例仍在 /，额外实例在 /i/<name>/。
+# 每个实例都是把 app.py 再当模板加载一次，语料、阈值、文案、统计各自独立。
+_EXTRA_ENV = "EXTRA_INSTANCES"
+
+
+def _load_instance(name):
+    """以独立模块名再加载一次 app.py，拿到该实例自己的 CFG / 语料 / 统计。"""
+    old = os.environ.get("INSTANCE")
+    os.environ["INSTANCE"] = name
+    try:
+        spec = importlib.util.spec_from_file_location(f"_inst_{name}", os.path.join(BASE, "app.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod      # 先注册再执行，dataclass/自引用才安全
+        spec.loader.exec_module(mod)
+    finally:
+        if old is None:
+            os.environ.pop("INSTANCE", None)
+        else:
+            os.environ["INSTANCE"] = old
+    return mod
+
+
+@app.get("/i")
+def list_instances():
+    """有哪些知识库可切换。前端和站点卡片都读这里，不用改代码就知道多了一个实例。"""
+    return {"current": INSTANCE, "instances": _MOUNTED}
+
+
+# 只在被 uvicorn / 测试当作 "app" 导入的这一份上挂载；子实例自己的 __name__ 是 _inst_<name>，
+# 不会再挂一轮，避免无限递归。EXTRA_INSTANCES 设成空串可整体关掉（单测/离线脚本用）。
+if __name__ == "app":
+    for _name in [x.strip() for x in os.environ.get(_EXTRA_ENV, "selfdoc").split(",") if x.strip()]:
+        if _name == INSTANCE or not os.path.isdir(os.path.join(BASE, "instances", _name)):
+            continue
+        try:
+            _sub = _load_instance(_name)
+        except Exception as exc:          # 额外实例起不来不能拖垮主实例
+            print(f"[warn] 实例 {_name} 挂载失败：{exc}", flush=True)
+            continue
+        app.mount(f"/i/{_name}", _sub.app)
+        _MOUNTED.append({
+            "name": _name,
+            "title": str(_sub.CFG["title"]),
+            "paragraphs": _sub.N,
+            "path": f"/i/{_name}/",
+        })
+        print(f"已挂载实例 {_name} → /i/{_name}/（{_sub.N} 段）", flush=True)

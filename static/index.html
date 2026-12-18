@@ -93,6 +93,9 @@
 </div>
 
 <script>
+// 同一进程可能把本页挂在 /i/<name>/ 下：接口地址跟着页面路径走，别写死成 /ask。
+const BASE = location.pathname.replace(/[/]index[.]html$/, '').replace(/[/]$/, '');
+
 function fillAsk(q) {
   document.getElementById('t-ask').value = q;
   document.querySelector('.tab[data-tab="ask"]').click();
@@ -100,7 +103,7 @@ function fillAsk(q) {
 }
 
 // 文案与示例输入随实例配置走：换 INSTANCE 不用改前端
-fetch('/meta').then(r => r.json()).then(m => {
+fetch(BASE + '/meta').then(r => r.json()).then(m => {
   window.__meta = m;   // 给自动化验收脚本一个“文案已到位”的信号
   if (m.title) { document.title = m.title; document.getElementById('h-title').textContent = m.title; }
   if (m.subtitle) document.getElementById('h-sub').textContent = m.subtitle;
@@ -124,6 +127,14 @@ fetch('/meta').then(r => r.json()).then(m => {
     document.getElementById('foot-links').innerHTML =
       m.links.map(l => `<a href="${l.url}" target="_blank" rel="noopener">${l.label}</a>`).join('');
   }
+  // 同一进程里还挂着别的知识库：直接给入口，让“换语料就是另一个产品”可点开验证。
+  const foot = document.getElementById('foot-links');
+  const others = (m.instances || []).filter(x => x.name !== m.instance);
+  if (foot && others.length) {
+    foot.innerHTML += others.map(x => `<a href="${x.path}">换一个知识库 → ${x.title}</a>`).join('');
+  } else if (foot && BASE) {
+    foot.innerHTML += '<a href="/">← 回到主知识库</a>';
+  }
 
   const s = m.samples || {};
   if (s.extract) document.getElementById('t-extract').value = s.extract;
@@ -143,13 +154,13 @@ fetch('/meta').then(r => r.json()).then(m => {
 }).catch(() => {});
 
 // 运行数据：把“这个服务真的被用过”摆出来，而不是写在文案里（/stats 顶层是跨重启累计）
-fetch('/stats').then(r => r.json()).then(s => {
+fetch(BASE + '/stats').then(r => r.json()).then(s => {
   const el = document.getElementById('stat-line');
   if (!el || !s.asks) return;
   const pct = Math.round((s.refusal_rate || 0) * 100);
   const d = s.since ? new Date(s.since) : null;
   const from = (d && !isNaN(d)) ? `自 ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 起` : '运行至今';
-  el.innerHTML = `${from}累计回答 <b>${s.asks}</b> 问 · 拒答 <b>${s.refused}</b> 问（${pct}%）· 平均 <b>${s.avg_latency_s}s</b> · <a href="/stats">原始数据</a>`;
+  el.innerHTML = `${from}累计回答 <b>${s.asks}</b> 问 · 拒答 <b>${s.refused}</b> 问（${pct}%）· 平均 <b>${s.avg_latency_s}s</b> · <a href="${BASE}/stats">原始数据</a>`;
   el.hidden = false;
 }).catch(() => {});
 
@@ -167,7 +178,7 @@ document.getElementById('b-extract').onclick = async () => {
   const out = document.getElementById('o-extract');
   btn.disabled = true; btn.textContent = '推理中…';
   try {
-    const r = await fetch('/extract', { method:'POST', headers:{'Content-Type':'application/json'},
+    const r = await fetch(BASE + '/extract', { method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ text: document.getElementById('t-extract').value }) });
     const d = await r.json();
     out.hidden = false;
@@ -184,7 +195,7 @@ document.getElementById('b-ask').onclick = async () => {
   const src = document.getElementById('s-ask');
   btn.disabled = true; btn.textContent = '检索中…'; src.innerHTML = '';
   try {
-    const r = await fetch('/ask', { method:'POST', headers:{'Content-Type':'application/json'},
+    const r = await fetch(BASE + '/ask', { method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ question: document.getElementById('t-ask').value }) });
     const d = await r.json();
     out.hidden = false;
