@@ -588,6 +588,9 @@ def call_llm(messages, max_new=128):
             "messages": messages,
             "stream": False,
             "think": False,
+            # 常驻显存：不给 keep_alive 的话 Ollama 闲几分钟就卸载，下一个提问先吃 40–60 秒冷启动，
+            # 在被人抢 GPU 的机器上直接超时熔断，看起来像“答不出”。
+            "keep_alive": int(CFG.get("llm_keep_alive", -1)),
             "options": {"temperature": 0.0, "num_predict": max_new},
         }
         data = _post_json(_native_chat_url(), payload, LLM_KEY,
