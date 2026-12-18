@@ -40,7 +40,7 @@
   "questions": "questions.jsonl",
   "vec": "doc_vec.f32",
   "static": "static/index.html",
-  "top_k": 5,
+  "top_k": 6,
   "w_bm25": 0.45,
   "w_dense": 0.55,
   "bm25_th": 18,
@@ -50,5 +50,6 @@
     "extract": "watchdog.ps1 每 30 秒打一次 /health，连续两次失败就重启 uvicorn。",
     "ask": "免费档多久会休眠？"
   },
-  "ex_cov_th": 0.28
+  "ex_cov_th": 0.26,
+  "cov_span": 3
 }

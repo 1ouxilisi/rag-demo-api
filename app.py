@@ -83,6 +83,7 @@ _MOUNTED = []
 def _ask_sys(refusal):
     return (
         "你是检索问答助手。只能依据【资料】回答，答案必须是资料中的原句或短语。"
+        "答案控制在一两句话以内，不要贴多行命令或代码块。"
         f"用 citations 给出依据的资料编号；资料里没有答案就写“{refusal}”。"
         '只输出 JSON：{"answer": "...", "citations": [1]}'
     )
@@ -236,7 +237,19 @@ N = len(CHUNKS)
 
 def grams(t):
     t = re.sub(r"\s+", "", t or "")
-    return list(t) + [t[i:i + 2] for i in range(len(t) - 1)]
+    g = list(t) + [t[i:i + 2] for i in range(len(t) - 1)]
+    # 技术文档里 /stats、EMB_WARMUP、API_KEYS 这类标识符被拆成单字就没了区分度，
+    # 整串留一份（原样 + 小写），问「/stats 返回什么」才命得中。
+    for w in re.findall(r"[A-Za-z0-9_./-]{2,}", t):
+        g.append(w)
+        g.append(w.lower())
+        # $RAG_BASE/stats、instances/selfdoc 这类带路径的串再按 / 和 . 拆开，
+        # 问「/stats 返回什么」时才能和正文里的 $RAG_BASE/stats 对上。
+        for part in re.split(r"[./]+", w):
+            if len(part) >= 2:
+                g.append(part)
+                g.append(part.lower())
+    return g
 
 
 # 倒排索引：gram -> array('I')，每条把 (doc_id << 8 | tf) 打进一个整数。
@@ -530,9 +543,17 @@ def retrieve(q, qv=None, k=None, b=None):
     return [(CHUNKS[i], fused[i]) for i in order]
 
 
-def gated(q, qv=None, b=None, top1_text=None):
+def gated(q, qv=None, b=None, top1_text=None, top_texts=None):
     if b is None:
         b = bm25(q)
+    span = max(1, int(CFG.get("cov_span", 1)))
+    # 文档库模式（cov_span>1）：只用“跨段字面覆盖”判，不看 BM25/向量阈值。
+    # 原因是给整库 8000 段标的阈值放到 77 段说明书上会偏严——典型文档问答里
+    # “怎么换一个新领域？”这类改写题 BM25 只有 15、向量又不像，但 top3 里明明有答案。
+    # 整库实例仍走下面的双阈值 + top1 覆盖率，行为不变。
+    if span > 1:
+        texts = top_texts[:span] if top_texts else [c["text"] for c, _ in retrieve(q, qv, k=span, b=b)]
+        return max(idf_cov(q, t) for t in texts) < EX_COV_TH
     if qv is None:
         qv = _query_vec(q)
     weak = max(b) < BM25_TH
@@ -540,7 +561,7 @@ def gated(q, qv=None, b=None, top1_text=None):
         weak = weak and max(_cos(qv)) < DENSE_TH
     if weak:
         return True
-    # 词面兜底：语义近但资料里没有答案的题，靠 top1 的 IDF 覆盖率再挡一次。
+    # 词面兜底：语义近但资料里没有答案的题，靠 IDF 覆盖率再挡一次。
     # 混合检索下这是补刀（向量阈值几乎挡不住跨领域的“近义题”），纯 BM25 档下是唯一信号。
     if top1_text is None:
         top1_text = retrieve(q, qv, k=1, b=b)[0][0]["text"]
@@ -653,6 +674,21 @@ def supports(ans, text):
         return True
     # 收紧：最长公共片段至少 8 个字符才算有支撑，避免把无关段落误判为引用
     return difflib.SequenceMatcher(None, a, t).find_longest_match(0, len(a), 0, len(t)).size >= 8
+
+
+def soft_supports(ans, text, th=0.85):
+    """改写型答案的宽松支撑：数字必须全对上，答案用词在段落里的 IDF 加权覆盖 ≥ 0.85。
+
+    命令、参数这类答案几乎不可能逐字照抄（反斜杠、占位符都会变），但用词覆盖很高，
+    按这条判能把“确实是这段里的东西”认下来，同时保持“数字不能凭空来”。"""
+    a = clean(ans)
+    if len(a) < 8:
+        return False
+    t = clean(text)
+    for n in re.findall(r"\d+", a):
+        if n not in t:
+            return False
+    return idf_cov(ans, text) >= th
 
 
 # ---------------- 运行计数（本次进程 + 跨重启累计） ----------------
@@ -875,7 +911,8 @@ def _answer(req: AskReq, request: Request):
     qv = _query_vec(req.question)
     b = bm25(req.question)          # 只算一次 BM25，供检索与门控共用
     hits = retrieve(req.question, qv, b=b)
-    if gated(req.question, qv, b=b, top1_text=hits[0][0]["text"]):
+    if gated(req.question, qv, b=b, top1_text=hits[0][0]["text"],
+             top_texts=[c["text"] for c, _ in hits]):
         return {
             "answer": REFUSAL,
             "citations": [],
@@ -939,6 +976,31 @@ def _answer(req: AskReq, request: Request):
         cit = [i for i in cit if supports(ans, hits[i - 1][0]["text"])]
         if not cit:
             cit = [i + 1 for i, (c, _) in enumerate(hits) if supports(ans, c["text"])]
+        if not cit:
+            cit = [i + 1 for i, (c, _) in enumerate(hits) if soft_supports(ans, c["text"])]
+        if not cit and ans and ans != REFUSAL:
+            # 模型确实答了话，只是改写成自己的句子、没有哪段能逐字撑住引用。
+            # 这时候甩一句“文档里没有”最糟：用户问的明明是文档里有的东西。
+            # 退一步——从它指的那段（没指就用最相关的）摘一句原文，走抽取式，引用仍然是真的。
+            pick = 1
+            for x in cit_raw:
+                try:
+                    i = int(x)
+                    if 1 <= i <= len(hits):
+                        pick = i
+                except Exception:
+                    pass
+            sent, cov = best_sentence(req.question, hits[pick - 1][0]["text"])
+            if sent and cov >= 0.2:
+                return {
+                    "answer": sent,
+                    "citations": [pick],
+                    "refused": False,
+                    "mode": "extractive",
+                    "sources": [{"pid": hits[pick - 1][0]["pid"], "text": hits[pick - 1][0]["text"][:200]}],
+                    "latency_s": round(time.time() - t0, 3),
+                    "note": "生成结果不是原文，已从引用段落摘原句作答",
+                }
         if not cit:
             ans = REFUSAL
 
