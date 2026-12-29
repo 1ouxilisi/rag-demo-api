@@ -32,7 +32,7 @@ LLM 探活失败会熔断到抽取式，并按 `LLM_CHECK_SEC` 后台重探；`/
 ```bash
 pip install -r requirements.txt
 cp .env.example .env        # 填 LLM_BASE / LLM_KEY / LLM_MODEL；EMB_* 可选
-uſicorn app:app --host 127.0.0.1 --port 8010
+uvicorn app:app --host 127.0.0.1 --port 8010
 # 打开 http://127.0.0.1:8010
 
 # 无 Key 的本地 Ollama：
